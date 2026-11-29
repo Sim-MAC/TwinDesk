@@ -10,9 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release to put the IPA on (e.g. v3.2.2; created as a draft if it doesn't exist). Empty = run artifacts only.
-        required: false
-        default: ''
+        description: GitHub Release tag to attach the IPA to (e.g. v3.2.2). A missing release is created and published.
+        required: true
       ref:
         description: Branch to build.
         required: false
@@ -58,5 +57,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes ""
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes ""
+          fi
           gh release upload "$RELEASE_TAG" ios/dist/TwinDesk.ipa --clobber
+          gh release edit "$RELEASE_TAG" --draft=false
+          echo "Published $RELEASE_TAG with TwinDesk.ipa"
