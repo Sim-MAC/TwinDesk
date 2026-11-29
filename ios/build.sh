@@ -3,6 +3,7 @@
 # iOS workflow has it) and XcodeGen (brew install xcodegen).
 set -euo pipefail
 cd "$(dirname "$0")"
+VERSION="${VERSION#v}"
 xcodegen generate --quiet
 rm -rf build dist
 xcodebuild -project TwinDesk.xcodeproj -scheme TwinDesk -configuration Release -sdk iphoneos \

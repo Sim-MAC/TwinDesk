@@ -26,7 +26,7 @@ targets:
       - path: TwinDesk
         excludes: ["WebIOS/**"]
       # The Android app's pages (the computer's screen, the Remote, its sound), as they are: "web".
-      - path: ../android/app/src/main/assets/web
+      - path: TwinDesk/Web
         type: folder
         buildPhase: resources
       # This app's own pages (the camera): "WebIOS".

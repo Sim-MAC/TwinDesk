@@ -1,41 +1,33 @@
 # iOS 15 device test results
 
-## Reported run
+## Tested build
 
 - Report date: 2026-11-29
 - Device / OS: iPhone 7, iOS 15.8.8, jailbroken with palera1n.
-- App version: 3.2.1 in `ios/project.yml`; the installed IPA's metadata was not supplied.
-- Build number: not verified. Installed from [GitHub Actions run 45160071350, artifact 14811265125](https://github.com/Sim-MAC/TwinDesk/actions/runs/45160071350/artifacts/14811265125).
-- Installation: unsigned IPA sideloaded successfully through TrollStore, according to the user.
-- Failures: Safari Share Extension requires the main app's local listener; More › Shortcuts crashed once (see follow-up below).
+- App version: 3.2.1 in `ios/project.yml`; installed IPA metadata/build number not verified.
+- Installed from [GitHub Actions run 45160071350, artifact 14811265125](https://github.com/Sim-MAC/TwinDesk/actions/runs/45160071350/artifacts/14811265125) through TrollStore.
 
 ## Confirmed by user
 
 | Check | Result | Notes |
 |---|---|---|
-| Install and open | Passed | Successful TrollStore sideload was reported; reaching the tested features implies the app opened. |
-| Pairing | Passed | Pairing worked. QR-specific pairing and reconnect after relaunch were not separately described. |
-| Connection | Passed | Reported working. |
-| File sharing | Passed | General file sharing worked. Safari's Share Extension route failed when TwinDesk was not running. |
-| Screen sharing | Passed | Reported working. The exact Broadcast Extension entry route was not specified. |
-| AirPlay | Passed | Reported working. |
-| Clipboard sharing | Passed | Reported working. |
-| Photos | Passed | Reported working; picker route not specified. |
-| Remote | Passed | Reported working. |
+| Install and open | Passed | Installed through TrollStore. |
+| Pairing and connection | Passed | QR-specific pairing and reconnect after relaunch were not separately described. |
+| File sharing | Passed | General file sharing works. |
+| Screen sharing | Passed |  |
+| AirPlay | Passed |  |
+| Clipboard sharing | Passed |  |
+| Photos | Passed | Picker route not specified. |
+| Remote | Passed |  |
+| Safari Share sheet → TwinDesk | Passed | Initially showed “TwinDesk isn’t running”; sharing now works after opening TwinDesk and leaving it running in the background. |
 
-## Issues and follow-up
+## Known issue
 
-- **Safari Share sheet → TwinDesk:** The extension displayed “TwinDesk isn’t running” and asked to open TwinDesk, then share again. This matches the implementation: the extension sends items to the main app over `127.0.0.1:47831`; iOS does not let this extension launch the app. Keep TwinDesk running in the background with General › Stay connected enabled, then retry. Whether it still fails in that state is unverified.
-- **More › Shortcuts:** Opening the page crashed the app. The page requested Siri authorization every time it appeared, although merely viewing it does not need authorization; that request has been removed. Rebuild and retry this page on the device. The crash cause is not confirmed without a device crash log.
+- **More › Shortcuts:** Still crashes when opened, including after removing the page's unnecessary Siri authorization request. The crash cause is unconfirmed without a device crash log. The user accepts this limitation and considers implementation complete for now.
 
-## Still to verify on the device
+## Not reported as tested
 
-- Safari Share Extension again with TwinDesk open in the background and Stay connected enabled; also test sharing a file or photo from another app.
-- More › Shortcuts after installing a build with the authorization request removed.
 - Discovery and reconnect after closing/relaunching TwinDesk.
 - Media controls and computer lock.
-- Each of the seven Siri Shortcuts actions: Send Clipboard, Save Copied Files, Connect, Send Files, Show Screen, Play/Pause, and Lock Computer.
-- Background/reconnection behavior under iOS 15 limits.
-- Restart the iPhone and confirm TwinDesk still launches.
-
-Record any failures here with the action, expected result, actual result, device state, and build number. Siri Shortcut actions are optional if they are outside the intended use; their page should still open without crashing.
+- Each of the seven Siri Shortcuts actions: Send Clipboard, Save Copied Files, Connect, Send Files, Show Screen, Play/Pause, and Lock Computer. These are optional for the user's intended use.
+- Background/reconnection behavior under iOS 15 limits and app launch after an iPhone restart.

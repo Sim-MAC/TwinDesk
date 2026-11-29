@@ -86,7 +86,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 const MACHINE_NAME: &str = "TwinDesk";
-const TWINDESK_IPA: &str = "https://github.com/InukaAsith/TwinDesk/releases/latest/download/TwinDesk.ipa";
+const TWINDESK_IPA: &str = "https://github.com/Sim-MAC/TwinDesk/releases/latest/download/TwinDesk.ipa";
 const MAX_IPA: u64 = 1 << 30;
 const MAX_LINE: usize = 64 * 1024;
 const ASK_SECS: u64 = 10 * 60;

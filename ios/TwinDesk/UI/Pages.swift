@@ -750,10 +750,10 @@ struct AboutView: View {
     @State private var copied = false
 
     private static let portfolio = URL(string: "https://inukaasith.vercel.app")!
-    private static let github = URL(string: "https://github.com/InukaAsith/TwinDesk")!
-    private static let releases = URL(string: "https://github.com/InukaAsith/TwinDesk/releases")!
-    private static let issues = URL(string: "https://github.com/InukaAsith/TwinDesk/issues")!
-    private static let licence = URL(string: "https://github.com/InukaAsith/TwinDesk/blob/main/LICENSE")!
+    private static let github = URL(string: "https://github.com/Sim-MAC/TwinDesk")!
+    private static let releases = URL(string: "https://github.com/Sim-MAC/TwinDesk/releases")!
+    private static let issues = URL(string: "https://github.com/Sim-MAC/TwinDesk/issues")!
+    private static let licence = URL(string: "https://github.com/Sim-MAC/TwinDesk/blob/main/LICENSE")!
 
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
     private var build: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "" }
@@ -766,7 +766,7 @@ struct AboutView: View {
                     DenseRow(symbol: "person.crop.circle", title: "Inuka Asith", hint: tr("Designed and built TwinDesk · inukaasith.vercel.app"), divider: false) {
                         Button(tr("Portfolio")) { openURL(Self.portfolio) }.secondaryButton()
                     }
-                    DenseRow(symbol: "chevron.left.forwardslash.chevron.right", title: tr("Source code"), hint: "github.com/InukaAsith/TwinDesk") {
+                    DenseRow(symbol: "chevron.left.forwardslash.chevron.right", title: tr("Source code"), hint: "github.com/Sim-MAC/TwinDesk") {
                         Button("GitHub") { openURL(Self.github) }.secondaryButton()
                     }
                     DenseRow(symbol: "arrow.down.circle", title: tr("All releases"), hint: tr("TwinDesk for macOS, Windows and Linux")) {
@@ -795,7 +795,7 @@ struct AboutView: View {
                                 if s.running { ProgressView() }
                                 else { Button(tr("Install now")) { s.update() }.primaryButton().disabled(!s.canUpdate) }
                             }
-                            if u.available { Button(tr("Download")) { u.open() }.secondaryButton() }
+                            if u.available { Button(u.trollStoreAvailable ? tr("Download Update") : tr("Download")) { u.open() }.secondaryButton() }
                             if u.checking { ProgressView() } else { Button(tr("Check now")) { u.checkNow() }.secondaryButton() }
                         }
                     }
@@ -829,7 +829,11 @@ struct AboutView: View {
         let u = core.updates
         if u.checking { return tr("Checking…") }
         if !u.error.isEmpty { return tr("Couldn’t check: {error}", ["error": u.error]) }
-        if u.available { return tr("{latest} is available. You have {current}. ", ["latest": u.latest, "current": u.current]) + (u.download != nil ? tr("Download {name}", ["name": u.download!.lastPathComponent]) : tr("Opens the release page")) }
+        if u.available {
+            let action = u.download == nil ? tr("Opens the release page")
+                : (u.trollStoreAvailable ? tr("Ready to install with TrollStore") : tr("Download {name}", ["name": u.download!.lastPathComponent]))
+            return tr("{latest} is available. You have {current}. ", ["latest": u.latest, "current": u.current]) + action
+        }
         if u.noReleases { return tr("Version {current}. No releases are available yet.", ["current": u.current]) }
         if let at = u.checkedAt { return tr("Up to date · checked {time}", ["time": DateFormatter.localizedString(from: at, dateStyle: .none, timeStyle: .short)]) }
         return tr("Version {current}", ["current": u.current])

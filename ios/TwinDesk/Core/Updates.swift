@@ -1,7 +1,5 @@
 // TwinDesk — Copyright (C) 2026 inukaasith. GPL-3.0, see LICENSE.
-// Update check (Updates.kt on Android, shared/updates.js on the computers): asks GitHub for the
-// latest release of TwinDesk and compares its tag with this app's version. Nothing is installed
-// here (the app is sideloaded): Download opens the release's IPA, or the release page, in Safari.
+// Checks GitHub's latest release. TrollStore can install its IPA directly from the release URL.
 //   store: updates.auto (on screen: a check at most every 6 hours; never a timer in the background,
 //   so it costs no battery), updates.notified (the last version a notification announced).
 import Foundation
@@ -11,7 +9,7 @@ final class Updates {
     unowned let core: Core
     init(_ core: Core) { self.core = core }
 
-    private static let repo = "InukaAsith/TwinDesk"
+    private static let repo = "Sim-MAC/TwinDesk"
     private static let api = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
     static let releases = URL(string: "https://github.com/\(repo)/releases")!
     private static let every: TimeInterval = 6 * 60 * 60
@@ -92,9 +90,32 @@ final class Updates {
         }
     }
 
-    // Download: the release's IPA, else its page.
+    // Install the release IPA through TrollStore's URL scheme when available. Keep an HTTPS
+    // fallback for users who installed a build outside TrollStore.
     var url: URL { available ? (download ?? releaseUrl) : releaseUrl }
-    func open() { UIApplication.shared.open(url) }
+    var trollStoreAvailable: Bool {
+        UIApplication.shared.canOpenURL(URL(string: "apple-magnifier://")!)
+    }
+
+    func open() {
+        guard available, let download else {
+            UIApplication.shared.open(releaseUrl)
+            return
+        }
+        guard trollStoreAvailable else {
+            UIApplication.shared.open(download)
+            return
+        }
+        var parts = URLComponents()
+        parts.scheme = "apple-magnifier"
+        parts.host = "install"
+        parts.queryItems = [URLQueryItem(name: "url", value: download.absoluteString)]
+        guard let installURL = parts.url else {
+            UIApplication.shared.open(download)
+            return
+        }
+        UIApplication.shared.open(installURL)
+    }
 
     // "v1.2.3" / "1.2" / "1.2.3-beta.1"; nil when it isn't a version.
     private static func parse(_ v: String) -> (nums: [Int], pre: String)? {

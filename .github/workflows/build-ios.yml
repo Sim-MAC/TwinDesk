@@ -1,15 +1,16 @@
 name: Build iOS
 
-# An unsigned IPA for sideloading (SideStore, AltStore, or any signing tool signs it with your Apple
-# ID when it installs it). Runs by itself on pushes to main (and the old iOS branch), or by hand.
+# Build the TrollStore distribution IPA. Published version tags and manual release builds attach it
+# to GitHub Releases, where the iOS app checks for updates.
 on:
   push:
-    branches: [main, ios-native]
-    paths: ['ios/**', 'android/app/src/main/assets/web/**', '.github/workflows/build-ios.yml']
+    branches: [main]
+    tags: ['v*']
+    paths: ['ios/**', '.github/workflows/build-ios.yml']
   workflow_dispatch:
     inputs:
       tag:
-        description: Release to put the IPA on (e.g. v2.6.0; made as a draft if it isn't there). Empty = run artifacts only.
+        description: Release to put the IPA on (e.g. v3.2.2; created as a draft if it doesn't exist). Empty = run artifacts only.
         required: false
         default: ''
       ref:
@@ -42,6 +43,7 @@ jobs:
       - name: Build
         env:
           BUILD_NUMBER: ${{ github.run_number }}
+          VERSION: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
         run: bash ios/build.sh
 
       - uses: actions/upload-artifact@v4
@@ -51,9 +53,10 @@ jobs:
           if-no-files-found: error
 
       - name: Release
-        if: ${{ inputs.tag != '' }}
+        if: ${{ inputs.tag != '' || startsWith(github.ref, 'refs/tags/v') }}
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release view "${{ inputs.tag }}" >/dev/null 2>&1 || gh release create "${{ inputs.tag }}" --draft --title "${{ inputs.tag }}" --notes ""
-          gh release upload "${{ inputs.tag }}" ios/dist/TwinDesk.ipa --clobber
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes ""
+          gh release upload "$RELEASE_TAG" ios/dist/TwinDesk.ipa --clobber

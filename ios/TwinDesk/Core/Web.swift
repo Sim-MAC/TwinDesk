@@ -1,5 +1,5 @@
 // TwinDesk — Copyright (C) 2026 inukaasith. GPL-3.0, see LICENSE.
-// The Android app's web pages (android/app/src/main/assets/web, bundled here as "web"): the
+// The companion web pages (Web, bundled here as "web"): the
 // computer's screen (viewer.html), the Remote (remote.html) and the computer's sound (audio.html).
 // Each runs in a WKWebView with the same window.TD the Android WebHost gives them (send, move,
 // ready, playing, haptic, tick, event, setPad, setLayout, pad), and gets messages through
