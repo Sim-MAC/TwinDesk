@@ -259,7 +259,7 @@ private struct DropSettings: View {
         let blocked = core.drop.blockedList()
         let members = core.drop.members
         let extra = blocked.filter { b in !members.contains { $0.id == b.id } }
-        NavigationStack {
+        NavigationHost {
             List {
                 Section {
                     ToggleRow(title: tr("Drop"), detail: tr("One conversation with all your devices: messages, links, pictures and files."),
