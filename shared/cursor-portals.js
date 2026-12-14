@@ -5,6 +5,7 @@
 
 const SIDES = new Set(['left', 'right', 'top', 'bottom']);
 const MODIFIERS = new Set(['Command', 'Control', 'Alt', 'Shift']);
+const LOCAL_PEER = 'self';
 // DOM physical-key codes avoid tying a portal to one keyboard layout. Modifier-only chords use ''.
 const KEY = /^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-9]|20)|Space|Tab|Escape|Enter|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Arrow(?:Up|Down|Left|Right))$/;
 
@@ -15,15 +16,20 @@ function endpoint(value) {
   return { display: value.display, side: value.side, from: value.from, to: value.to };
 }
 
-function normalize(value) {
+function overlaps(a, b) {
+  return a.display === b.display && a.side === b.side && Math.max(a.from, b.from) < Math.min(a.to, b.to);
+}
+
+function normalize(value, opts) {
   if (!Array.isArray(value) || value.length > 32) return null;
+  const local = !!(opts && opts.local);
   const seen = new Set();
   const rules = [];
   for (const rule of value) {
     if (!rule || typeof rule.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(rule.id) || seen.has(rule.id)) return null;
     const source = endpoint(rule.source), target = endpoint(rule.target);
     const key = rule.key === undefined ? '' : rule.key;
-    if (!source || !target || typeof key !== 'string' || (key && !KEY.test(key)) ||
+    if (!source || !target || (local && source.display === target.display) || typeof key !== 'string' || (key && !KEY.test(key)) ||
         !Array.isArray(rule.modifiers) || rule.modifiers.some((m) => !MODIFIERS.has(m)) ||
         new Set(rule.modifiers).size !== rule.modifiers.length) return null;
     seen.add(rule.id);
@@ -32,8 +38,7 @@ function normalize(value) {
   // Ambiguous rules are refused rather than silently changing where the cursor goes.
   for (let i = 0; i < rules.length; i++) for (let j = i + 1; j < rules.length; j++) {
     const a = rules[i], b = rules[j];
-    if (a.source.display === b.source.display && a.source.side === b.source.side &&
-        Math.max(a.source.from, b.source.from) < Math.min(a.source.to, b.source.to)) return null;
+    if (overlaps(a.source, b.source)) return null;
   }
   return rules;
 }
@@ -117,7 +122,51 @@ function usableTarget(displays, target) {
   return !!endpoint(target) && !!entryPoint(displays, target, target.from);
 }
 
-const api = { normalize, endpoint, mapOffset, desktopOffset, route, entryPoint, exposed, usableSource, usableTarget };
+// A local portal links two different displays on this computer.
+function usableLocal(displays, rule) {
+  if (!rule || !endpoint(rule.source) || !endpoint(rule.target) || rule.source.display === rule.target.display) return false;
+  return usableSource(displays, rule) && usableTarget(displays, rule.target);
+}
+
+// For the Windows and Linux helpers (Portals.cs, portals.c), which know neither Electron's display ids
+// nor its points: a display named by where its middle is, 0–1 of the bounding box of all of them.
+function center(displays, id) {
+  if (!Array.isArray(displays) || !displays.length) return null;
+  const d = displays.find((x) => x.id === id);
+  if (!d || ![d.x, d.y, d.w, d.h].every(Number.isFinite)) return null;
+  const x0 = Math.min(...displays.map((x) => x.x)), y0 = Math.min(...displays.map((x) => x.y));
+  const x1 = Math.max(...displays.map((x) => x.x + x.w)), y1 = Math.max(...displays.map((x) => x.y + x.h));
+  if (!(x1 > x0) || !(y1 > y0)) return null;
+  const r = (v) => Math.round(v * 1e6) / 1e6;
+  return { cx: r((d.x + d.w / 2 - x0) / (x1 - x0)), cy: r((d.y + d.h / 2 - y0) / (y1 - y0)) };
+}
+
+// An endpoint with its display's middle (cx, cy) added; null when the display is gone.
+function helperEnd(displays, e) {
+  const c = e && center(displays, e.display);
+  return c ? { ...e, ...c } : null;
+}
+
+// Rules as every helper reads them: the Mac's by display id, the others' by cx/cy (both are sent).
+function helperRules(displays, rules) {
+  const out = [];
+  for (const r of Array.isArray(rules) ? rules : []) {
+    const source = helperEnd(displays, r.source);
+    if (source) out.push({ ...r, source });
+  }
+  return out;
+}
+
+const BITS = { Command: 1, Control: 2, Alt: 4, Shift: 8 };
+// The Linux helper's list (its JSON reader skips arrays): "id,side,from,to,cx,cy,bits,key;…".
+function helperList(rules) {
+  return (Array.isArray(rules) ? rules : []).filter((r) => r && r.source && Number.isFinite(r.source.cx)).map((r) => {
+    const bits = (r.modifiers || []).reduce((b, m) => b | (BITS[m] || 0), 0);
+    return [r.id, r.source.side, r.source.from, r.source.to, r.source.cx, r.source.cy, bits, r.key || ''].join(',');
+  }).join(';');
+}
+
+const api = { LOCAL_PEER, overlaps, normalize, endpoint, mapOffset, desktopOffset, route, entryPoint, exposed, usableSource, usableTarget, usableLocal, center, helperEnd, helperRules, helperList };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.CursorPortals = api;
 })(typeof self !== 'undefined' ? self : this);

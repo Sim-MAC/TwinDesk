@@ -14,11 +14,11 @@
 //   FeatureArt.picture(scene, { color }) -> a scene alone, part of a page (Full KVM's, shared/ui-fullkvm.js)
 (function () {
   const t = (text) => window.I18n ? window.I18n.t(text) : text;
-  const FREE = ['overview', 'android-overview', 'ios-overview', 'multi', 'general', 'about', 'phone', 'calls', 'messages', 'media', 'pfiles', 'web', 'airplay', 'iossign', 'wd-overview', 'wd-share', 'wd-receive', 'wd-remote', 'wd-clipboard', 'wd-notifications', 'wd-files', 'wd-drop', 'wd-audio', 'wd-camera']; // web, airplay, wd-*: TwinDesk Web (shared/ui-web.js), its own server; iossign: TwinDesk iPhone, on its own
+  const FREE = ['overview', 'android-overview', 'ios-overview', 'multi', 'debug', 'activity', 'general', 'about', 'phone', 'calls', 'messages', 'media', 'pfiles', 'web', 'airplay', 'iossign', 'wd-overview', 'wd-share', 'wd-receive', 'wd-remote', 'wd-clipboard', 'wd-notifications', 'wd-files', 'wd-drop', 'wd-audio', 'wd-camera']; // web, airplay, wd-*: TwinDesk Web (shared/ui-web.js), its own server; iossign: TwinDesk iPhone, on its own
 
   // Nothing connected: a switch of a feature can't be turned on or off (it shows dimmed, styled from
   // .no-peer). Held here, before the page's own handler, so each page keeps setting its switches as it does.
-  const HELD = '.page:not(.free) .switch, .page.free .dir-card .switch';
+  const HELD = '.page:not(.free) .switch:not(.local-setting), .page.free .dir-card .switch';
   document.addEventListener('click', (e) => {
     if (document.body.classList.contains('no-peer') && e.target.matches && e.target.matches(HELD)) e.preventDefault();
   }, true);
@@ -104,6 +104,8 @@
     // A big keyboard, keys going down one after another, the word appearing above.
     keyboard: () => {
       const word = t('Hello!');
+      const chars = [...word];
+      const rtl = !!(window.I18n && window.I18n.dir === 'rtl');
       const keys = [[2, 5], [0, 2], [1, 8], [1, 8], [0, 8], [0, 9]]; // row, key: where each letter is
       let out = '<circle class="fa-bg" cx="200" cy="112" r="104"/>'
         + '<rect class="fa-paper fa-out" x="98" y="26" width="204" height="64" rx="16"/>'
@@ -111,15 +113,20 @@
       for (let r = 0; r < 3; r++) {
         for (let k = 0; k < 11; k++) out += `<rect class="fa-key" x="${66 + k * 24.5 + r * 6}" y="${142 + r * 24}" width="20" height="18" rx="4"/>`;
       }
-      [...word].forEach((ch, i) => {
-        const t = (0.08 + i * 0.12).toFixed(2);
-        const [r, k] = keys[i];
-        out += `<rect class="fa-c2" x="${66 + k * 24.5 + r * 6}" y="${142 + r * 24}" width="20" height="18" rx="4" opacity="0">${fade(5, '0;1;0;0', `0;${t};${(+t + 0.07).toFixed(2)};1`, 'discrete')}</rect>`;
-        out += `<text class="fa-type" x="${149 + i * 17}" y="70" opacity="0">${ch}${from(5, t)}</text>`;
+      const step = 17;
+      const startX = rtl ? Math.round(200 + ((chars.length - 1) * step) / 2) : 149;
+      chars.forEach((ch, i) => {
+        const at = (0.08 + i * 0.12).toFixed(2);
+        const [r, k] = keys[i % keys.length];
+        const x = rtl ? startX - i * step : startX + i * step;
+        out += `<rect class="fa-c2" x="${66 + k * 24.5 + r * 6}" y="${142 + r * 24}" width="20" height="18" rx="4" opacity="0">${fade(5, '0;1;0;0', `0;${at};${(+at + 0.07).toFixed(2)};1`, 'discrete')}</rect>`;
+        out += `<text class="fa-type" x="${x}" y="70"${rtl ? ' text-anchor="middle"' : ''} opacity="0">${ch}${from(5, at)}</text>`;
       });
-      const xs = [148, ...[...word].map((_, i) => 167 + i * 17)];
-      const ts = ['0', ...[...word].map((_, i) => (0.08 + i * 0.12).toFixed(2))];
-      out += `<rect class="fa-c2" x="148" y="46" width="3" height="30" rx="1.5"><animate attributeName="x" dur="5s" ${rep} calcMode="discrete" values="${xs.join(';')}" keyTimes="${ts.join(';')}"/>`
+      const xs = rtl
+        ? [startX + 11, ...chars.map((_, i) => startX - i * step - 12)]
+        : [148, ...chars.map((_, i) => 167 + i * step)];
+      const ts = ['0', ...chars.map((_, i) => (0.08 + i * 0.12).toFixed(2))];
+      out += `<rect class="fa-c2" x="${xs[0]}" y="46" width="3" height="30" rx="1.5"><animate attributeName="x" dur="5s" ${rep} calcMode="discrete" values="${xs.join(';')}" keyTimes="${ts.join(';')}"/>`
         + `<animate attributeName="opacity" dur="0.9s" ${rep} calcMode="discrete" values="1;0" keyTimes="0;0.5"/></rect>`;
       return out;
     },
@@ -223,16 +230,17 @@
     // A terminal: the command typed, the other computer answering.
     terminal: (id) => {
       const cmd = 'ssh twindesk';
+      const rtl = !!(window.I18n && window.I18n.dir === 'rtl');
       let out = '<circle class="fa-bg" cx="200" cy="120" r="108"/>'
         + `<rect fill="url(#fa-g-${id})" class="fa-termwin" x="54" y="32" width="292" height="176" rx="12"/>`
         + '<path class="fa-termbar" d="M54 44a12 12 0 0 1 12-12h268a12 12 0 0 1 12 12v12H54z"/>'
         + [0, 1, 2].map((i) => `<circle class="fa-termdot" cx="${70 + i * 12}" cy="44" r="3.5"/>`).join('')
-        + '<text class="fa-mono dim" x="76" y="86">$</text>';
+        + '<text class="fa-mono dim" x="76" y="86" direction="ltr">$</text>';
       [...cmd].forEach((ch, i) => {
-        out += `<text class="fa-mono" x="${92 + i * 9}" y="86" opacity="0">${ch === ' ' ? '&#160;' : ch}${from(6, (0.05 + i * 0.035).toFixed(3))}</text>`;
+        out += `<text class="fa-mono" x="${92 + i * 9}" y="86" direction="ltr" opacity="0">${ch === ' ' ? '&#160;' : ch}${from(6, (0.05 + i * 0.035).toFixed(3))}</text>`;
       });
-      out += `<text class="fa-mono dim" x="76" y="112" opacity="0">${t('Connected to the other computer')}${from(6, '0.55')}</text>`
-        + `<text class="fa-mono dim" x="76" y="138" opacity="0">~ $${from(6, '0.66')}</text>`;
+      out += `<text class="fa-mono dim" x="${rtl ? 324 : 76}" y="112"${rtl ? ' direction="rtl" text-anchor="start"' : ' direction="ltr"'} opacity="0">${t('Connected to the other computer')}${from(6, '0.55')}</text>`
+        + `<text class="fa-mono dim" x="76" y="138" direction="ltr" opacity="0">~ $${from(6, '0.66')}</text>`;
       const xs = ['92', ...[...cmd].map((_, i) => 101 + i * 9), '112'];
       const ys = ['74', ...[...cmd].map(() => 74), '126'];
       const ts = ['0', ...[...cmd].map((_, i) => (0.05 + i * 0.035).toFixed(3)), '0.66'];
@@ -432,6 +440,9 @@
     } catch (e) { /* not kept: it comes back next time */ }
   }
 
+  // Every page with a switch: its introduction closes once the switch is on, and stays closed for good after
+  // (the feature has been used: turning it off again shows the settings, not the introduction).
+
   function create(tabId, { color, keep = false, onDismiss }) {
     const id = base(tabId); // the scene, words and dismissal; tabId: this page's own (the SVG's ids are unique per page)
     const el = document.createElement('div');
@@ -440,7 +451,7 @@
     const [c1, c2] = String(color || '').match(/#[0-9a-f]{3,8}\b/gi) || [];
     if (c1) el.style.setProperty('--fa1', c1); // CSSOM: the CSP allows it, style attributes it doesn't
     if (c1) el.style.setProperty('--fa2', c2 || c1);
-    let gone = keep && dismissed(id); // dismissed (before, when kept), or now even where that can't be kept
+    let gone = dismissed(id); // dismissed (kept), or turned on once (seen)
     let built = false;
     function build() {
       built = true;
@@ -476,6 +487,12 @@
     }
     return {
       el,
+      // The page's switch is on: its introduction never shows again.
+      seen() {
+        if (gone) return;
+        gone = true;
+        dismiss(id);
+      },
       set(show) {
         show = !!show && !gone;
         if (show && !built) build();

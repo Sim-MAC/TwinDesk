@@ -87,6 +87,8 @@
 	<string>Use Siri and Shortcuts to send clipboard content and files, connect to a computer, show its screen, control playback, and lock it.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Send photos and videos to your computer, and let it show and save them (Photos on the computer, while you have it on).</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Confirm it’s you before restarting, shutting down or unlocking a computer of your mesh, or answering a pairing.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Use this camera on your computer (its Camera tab and virtual camera), while you let it.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -108,6 +110,7 @@
 		<string>location</string>
 		<string>fetch</string>
 		<string>bluetooth-central</string>
+		<string>bluetooth-peripheral</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>

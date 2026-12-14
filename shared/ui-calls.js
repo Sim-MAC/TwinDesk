@@ -144,7 +144,7 @@ UI.tab({
     const contactRow = (p, d = '') => {
       const nums = p.numbers;
       const first = (d && nums.find((x) => has(x.n, d))) || nums[0];
-      const line = (x) => `${x.label ? `${x.label} · ` : ''}${x.n}`;
+      const line = (x) => `${x.label ? `${x.label}, ` : ''}${x.n}`;
       let pick = null;
       if (nums.length > 1) {
         pick = UI.select(nums.map((x) => ({ value: x.n, label: line(x) })), () => {});
@@ -224,7 +224,7 @@ UI.tab({
     const TYPE = { in: tr('Incoming'), out: tr('Outgoing'), missed: tr('Missed'), rejected: tr('Declined'), blocked: tr('Blocked'), voicemail: tr('Voicemail') };
     UI.hubOn('call.log', (m) => {
       recent.replaceChildren(...(m.items || []).map((c) => {
-        const r = UI.row(c.name || c.number || tr('Unknown number'), `${TYPE[c.type] || ''}${c.dur && c.type !== 'missed' ? ` · ${UI.duration(c.dur)}` : ''} · ${UI.clock(c.at)}`,
+        const r = UI.row(c.name || c.number || tr('Unknown number'), `${TYPE[c.type] || ''}${c.dur && c.type !== 'missed' ? `, ${UI.duration(c.dur)}` : ''}, ${UI.clock(c.at)}`,
           c.number ? [UI.button(tr('Call'), () => dial(c.number), 'small')] : [], { literal: true });
         if (c.type === 'missed' || c.type === 'rejected') r.label.classList.add('hub-missed');
         r.prepend(UI.avatar(c.name || c.number));
@@ -233,7 +233,15 @@ UI.tab({
       if (!recent.children.length) recent.append(el('div', { class: 'hub-empty', text: m.items ? tr('No calls yet') : '' }));
     });
 
-    body.append(top.el, nowCard, dialCard, recentCard, contactsCard, soundCard, setupCard, storeCard);
+    // As Notifications and Messages: the calls themselves here, their settings (Sound, Bluetooth setup) behind
+    // the gear at the top right; Back returns.
+    const callsMain = el('div', { class: 'calls-main' }, [nowCard, dialCard, recentCard, contactsCard]);
+    const callsSettings = el('div', { class: 'msg-settings', hidden: true }, [soundCard, setupCard, storeCard]);
+    const showSettings = (on) => { callsSettings.hidden = !on; callsMain.hidden = on; };
+    if (UI.gearButton) {
+      body.append(top.el, el('div', { class: 'msg-bar' }, [UI.gearButton(() => showSettings(true))]), callsMain, callsSettings);
+      callsSettings.prepend(el('div', { class: 'feed-back' }, [UI.button(tr('Back'), () => showSettings(false), 'small')]));
+    } else body.append(top.el, nowCard, dialCard, recentCard, contactsCard, soundCard, setupCard, storeCard);
 
     let loaded = false;
     let hadCall = false;
@@ -307,7 +315,11 @@ UI.tab({
       recentCard.hidden = !ready || !(h.perm && !(h.perm.calls.missing || []).includes('numbers'));
 
       // Sound
-      soundCard.hidden = !h.calls || !h.canAudio;
+      // The calls' sound over Bluetooth where this computer can carry it; Pause what plays here
+      // everywhere (the Mac has no Bluetooth calls' sound, #293).
+      const btSound = !!h.calls && !!h.canAudio;
+      soundCard.hidden = !h.calls;
+      audioRow.hidden = statusRow.hidden = !btSound;
       storeCard.hidden = !h.calls || !h.audioStore;
       if (!storeCard.hidden) storeRow.setHint(tr('Talking and listening on {me} over Bluetooth needs the TwinDesk installer from GitHub. Calls sound on {phone}', { phone: UI.phoneName(s), me: UI.fill('{me}') }));
       audioSw.set(!!h.callAudio);
@@ -340,7 +352,7 @@ UI.tab({
       }
 
       // Setup: the steps until they're paired, Forget always at the bottom.
-      setupCard.hidden = soundCard.hidden || !h.callAudio || !h.connected || !a || ['off', 'starting', 'unavailable'].includes(a.state);
+      setupCard.hidden = !btSound || !h.callAudio || !h.connected || !a || ['off', 'starting', 'unavailable'].includes(a.state);
       const paired = !needsPair && !!(a && a.device);
       step1.hidden = paired;
       step2.hidden = paired;

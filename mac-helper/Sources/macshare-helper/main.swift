@@ -36,7 +36,18 @@ func replyError(_ id: Any?, _ message: String) {
   emit(["id": id!, "ok": false, "error": message])
 }
 
-let virtualDisplay = VirtualDisplay()
+/// Why remote input is paused. Hidden while a switch is still opening stays
+/// "overview": that read is not a safe place to send a touch.
+func spaceHoldWhy(_ input: PollInput) -> String {
+  switch input {
+  case .unreadable, .ambiguousHost:
+    return "accessibility"
+  case .show:
+    return "overview"
+  }
+}
+
+let virtualDisplays = VirtualDisplays()
 let injector = Injector()
 let pasteboardWatch = PasteboardWatch()
 
@@ -75,16 +86,14 @@ func handle(_ line: String) {
   Capture.shared.touch() // every command is a keepalive for the capture dead-man
   let num = { (k: String, d: Double) in (msg[k] as? NSNumber)?.doubleValue ?? d }
   switch cmd {
-#if !MULTI
   case "portalCapabilities":
-    reply(id, ["version": 3])
-#endif
+    reply(id, ["version": 3, "localDisplays": true])
   case "kvmConfig":
     Capture.shared.emergencyShortcut = EmergencyShortcut((msg["emergencyKeys"] as? String) ?? EmergencyShortcut.fallback)
     Capture.shared.edgeZones = zones(msg["zones"])
     Capture.shared.crossingModifier = (msg["crossingModifier"] as? String) ?? ""
+    Capture.shared.stayFullscreen = (msg["stayFullscreen"] as? Bool) ?? false // #373
     Capture.shared.takeBack = (msg["takeBack"] as? Bool) ?? true
-#if !MULTI
     Capture.shared.portals = ((msg["portals"] as? [[String: Any]]) ?? []).compactMap { value in
       guard let id = value["id"] as? String, let source = value["source"] as? [String: Any],
             let display = source["display"] as? String, let displayID = UInt32(display),
@@ -104,9 +113,18 @@ func handle(_ line: String) {
       }
       let vk = key.isEmpty ? nil : KeyCodes.vk(key)
       if !key.isEmpty && vk == nil { return nil }
-      return Capture.Portal(id: id, side: side, display: displayID, from: from, to: to, flags: flags, key: vk)
+      var localTarget: Capture.PortalTarget? = nil
+      if (value["local"] as? Bool) == true {
+        guard let target = value["target"] as? [String: Any],
+              let tDisplay = target["display"] as? String, let tDisplayID = UInt32(tDisplay),
+              tDisplayID != displayID,
+              let tSide = target["side"] as? String, ["left", "right", "top", "bottom"].contains(tSide),
+              let tFrom = (target["from"] as? NSNumber)?.doubleValue,
+              let tTo = (target["to"] as? NSNumber)?.doubleValue, tFrom >= 0, tTo <= 1, tFrom < tTo else { return nil }
+        localTarget = Capture.PortalTarget(display: tDisplayID, side: tSide, from: tFrom, to: tTo)
+      }
+      return Capture.Portal(id: id, side: side, display: displayID, from: from, to: to, flags: flags, key: vk, localTarget: localTarget)
     }
-#endif
     guard Capture.shared.startTap() else { return replyError(id, "event tap failed (Accessibility / Input Monitoring)") }
     Flash.shared.prepare()
 #if MULTI
@@ -130,7 +148,10 @@ func handle(_ line: String) {
   case "capture":
     if (msg["on"] as? Bool) == true {
       Capture.shared.startCapture(mouse: (msg["mouse"] as? Bool) ?? true, keyboard: (msg["keyboard"] as? Bool) ?? true)
-      Flash.shared.leave(at: CGEvent(source: nil)?.location ?? .zero, side: nil) // the hotkey
+      let at = CGEvent(source: nil)?.location ?? .zero
+      // File Shelf's portal: the files dragged from the shelf go on as a drag there, so the drag here ends quietly.
+      if (msg["swallowDrag"] as? Bool) == true { DragIn.shared.swallowLocalDrag(at: at) }
+      Flash.shared.leave(at: at, side: nil) // the hotkey
     } else {
       Capture.shared.stopCapture(side: msg["side"] as? String, offset: (msg["offset"] as? NSNumber)?.doubleValue)
     }
@@ -152,7 +173,6 @@ func handle(_ line: String) {
     Capture.shared.arrived(side: side)
     Flash.shared.arrive(at: to, side: side) // the PC's pointer arrives here
     reply(id)
-#if !MULTI
   case "placePortal":
     guard let display = msg["display"] as? String, let displayID = UInt32(display),
           CGDisplayIsActive(displayID) != 0,
@@ -163,25 +183,22 @@ func handle(_ line: String) {
       return replyError(id, "invalid portal destination")
     }
     let rect = CGDisplayBounds(displayID)
-    guard rect.width >= 4, rect.height >= 4 else { return replyError(id, "display unavailable") }
-    let x = min(max(rect.minX + CGFloat(offset) * rect.width, rect.minX + 2), rect.maxX - 2)
-    let y = min(max(rect.minY + CGFloat(offset) * rect.height, rect.minY + 2), rect.maxY - 2)
-    let to: CGPoint
-    switch side {
-    case "top": to = CGPoint(x: x, y: rect.minY + 2)
-    case "bottom": to = CGPoint(x: x, y: rect.maxY - 2)
-    case "left": to = CGPoint(x: rect.minX + 2, y: y)
-    default: to = CGPoint(x: rect.maxX - 2, y: y)
+    guard let to = portalEntryPoint(display: rect, side: side, offset: offset) else {
+      return replyError(id, "display unavailable")
     }
     Capture.shared.warp(to)
     Capture.shared.arrived(side: side)
     Flash.shared.arrive(at: to, side: side)
     reply(id)
-#endif
   case "armReturn":
     Capture.shared.returnZones = zones(msg["zones"])
     Capture.shared.returnRequiresModifier = (msg["requireModifier"] as? Bool) ?? false
 #if MULTI
+    // Came in through a portal (kvm.take portal): the ways back are the driver's portals to this Mac (portals,
+    // in order; a return names one by its index), or from an older app the one it came through (portal).
+    let listed = (msg["portals"] as? [[String: Any]]) ?? (msg["portal"] as? [String: Any]).map { [$0] } ?? []
+    Capture.shared.portalReturns = (msg["on"] as? Bool) == true ? listed.compactMap(portalReturn) : []
+    Capture.shared.portalOnly = (msg["portalOnly"] as? Bool) ?? true
     let sides = (msg["sides"] as? [String]) ?? [(msg["side"] as? String) ?? "right"]
     Capture.shared.armReturn(on: (msg["on"] as? Bool) ?? false, sides: sides, resistance: num("resistancePx", 120))
 #else
@@ -228,6 +245,8 @@ func handle(_ line: String) {
       "inputMonitoring": IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted,
       "screen": CGPreflightScreenCaptureAccess(),
     ])
+  case "shelfWatch": // File Shelf: shake a dragged file to open it (ShelfShake.swift)
+    ShelfShake.set(on: (msg["on"] as? Bool) ?? false)
   case "notifWatch":
     NotifWatch.shared.set(on: (msg["on"] as? Bool) ?? false)
     reply(id, ["readable": NotifWatch.shared.readable()])
@@ -256,12 +275,61 @@ func handle(_ line: String) {
     let hiDPI = (msg["hiDPI"] as? Bool) ?? false
     let hz = (msg["hz"] as? NSNumber)?.doubleValue ?? 60
     let name = (msg["name"] as? String) ?? "TwinDesk"
-    virtualDisplay.create(width: width, height: height, hiDPI: hiDPI, hz: hz, name: name) { result in
+    let slot = min(max((msg["slot"] as? NSNumber)?.intValue ?? 0, 0), VirtualDisplays.maxSlot)
+    virtualDisplays.at(slot).create(width: width, height: height, hiDPI: hiDPI, hz: hz, name: name) { result in
       switch result {
       case .success(let info): reply(id, info)
       case .failure(let err): replyError(id, err.message)
       }
     }
+  case "displayShot":
+    // One display. macOS 14 ScreenCaptureKit, or an honest refusal. It does not switch desktops,
+    // prompt for Screen Recording, or capture any display other than displayId.
+    // The token is taken before the hop, so a cancel that arrives while the screenshot
+    // is in flight makes that reply stale instead of a JPEG.
+    let shotId = (msg["displayId"] as? NSNumber)?.uint32Value ?? 0
+    guard shotId != 0 else { return replyError(id, "display") }
+    let shotToken = ShotEpoch.begin()
+    Task {
+      let shot = await DisplayShot.take(displayId: shotId, token: shotToken)
+      if let why = shot["unavailable"] as? String { reply(id, ["unavailable": why]) }
+      else { reply(id, shot) }
+    }
+  case "displayShotCancel":
+    // Drops a screenshot that has already left this thread. The capture call itself
+    // cannot be aborted; the reply comes back unavailable, with no JPEG.
+    ShotEpoch.cancel()
+    reply(id)
+  case "spacesLook": // read which desktops each display owns; does not move one.
+    // A hidden read may resume remote input. An unknown read does not. This
+    // command never opens Mission Control or presses a thumbnail.
+    // overview is a fresh accessibility read, including when TwinDesk itself is not
+    // holding input. inputHeld is not that read: a Mission Control the person opened
+    // leaves it false. "unknown" is not hidden.
+    SpaceOverview.shared.recoverHidden()
+    var looked = MacSpaces.look()
+    if let err = looked["error"] as? String { replyError(id, err) } else {
+      let held = injector.remoteOverview
+      let overview = MissionControlAccess.snapshot()
+      looked["ax"] = AXIsProcessTrusted()
+      looked["inputHeld"] = held
+      looked["overview"] = OverviewReport.token(overview)
+      if held { looked["holdWhy"] = spaceHoldWhy(overview) }
+      reply(id, looked)
+    }
+  case "spacesAbort": // before AXPress. A replaced session is this command, not a check after the press.
+    SpaceOverview.shared.abort(id: id, token: (msg["token"] as? String) ?? "")
+  case "spacesCommit": // next turn presses unless abort already settled it. The reply waits for the postcheck.
+    SpaceOverview.shared.commit(id: id, token: (msg["token"] as? String) ?? "")
+  case "spacesSwitch": // arms the overview. The reply is phase armed, or a why. It does not press.
+    guard let displayId = (msg["displayId"] as? NSNumber)?.uint32Value, displayId != 0,
+          let space = msg["spaceId"] as? String, !space.isEmpty, space.allSatisfy({ $0.isNumber }),
+          let spaceId = UInt64(space), spaceId != 0,
+          let index = (msg["index"] as? NSNumber)?.intValue, index >= 0,
+          let count = (msg["count"] as? NSNumber)?.intValue, count > index,
+          let token = msg["token"] as? String
+    else { return replyError(id, "unavailable") }
+    SpaceOverview.shared.begin(id: id, displayId: displayId, spaceId: spaceId, index: index, count: count, token: token)
   case "input":
     guard let ev = msg["ev"] as? [String: Any], let b = msg["bounds"] as? [String: Any],
           let x = (b["x"] as? NSNumber)?.doubleValue, let y = (b["y"] as? NSNumber)?.doubleValue,
@@ -281,6 +349,14 @@ func handle(_ line: String) {
     reply(id, ["present": UsbWatch.shared.start()])
   case "clipboardInfo":
     reply(id, PasteboardWatch.info())
+  case "clipboardText":
+    // A Universal Clipboard item is fetched from the other device when it is first read, which can
+    // take seconds: read it off the main thread so input and other requests go on meanwhile (#364).
+    DispatchQueue.global(qos: .userInitiated).async {
+      let pb = NSPasteboard.general
+      let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+      reply(id, ["text": pb.string(forType: .string) ?? "", "files": urls.map { $0.path }])
+    }
   case "audioCapture":
     AudioCapture.shared.set(on: (msg["on"] as? Bool) ?? false) { err in
       if let err = err { replyError(id, err) } else { reply(id) }
@@ -317,6 +393,8 @@ func handle(_ line: String) {
   case "deckAudio", "deckAudioDefault", "deckVolume", "deckBt", "deckBtRadio", "deckBtConnect", "deckBright", "deckBrightSet",
        "deckWins", "deckWinFrame", "deckWinOp", "deckSys", "deckState": // the Deck (Deck.swift)
     Deck.handle(cmd, msg, id)
+  case "touchCan", "touchCreate", "touchWrap", "touchSign", "touchDelete": // Biometric unlock from this Mac (Unlock.swift)
+    TouchUnlock.handle(cmd, msg, id)
   case "appWindows":
     let pids = Set(((msg["pids"] as? [NSNumber]) ?? []).map { $0.intValue })
     reply(id, ["windows": Apps.windows(pids: pids, popups: (msg["popups"] as? Bool) ?? false)])
@@ -353,7 +431,7 @@ func handle(_ line: String) {
     DragIn.shared.written(drag: (msg["drag"] as? String) ?? "", index: (msg["index"] as? NSNumber)?.intValue ?? -1,
                           error: msg["error"] as? String)
   case "destroyDisplay":
-    virtualDisplay.destroy()
+    virtualDisplays.destroy(min(max((msg["slot"] as? NSNumber)?.intValue ?? 0, 0), VirtualDisplays.maxSlot))
     reply(id)
   case "bleStart":
     BlePeripheral.shared.start(info: Data(((msg["info"] as? String) ?? "{}").utf8))
@@ -398,15 +476,21 @@ DispatchQueue.global().async {
     DispatchQueue.main.async { handle(line) }
   }
   DispatchQueue.main.async {
+    // The app connection is gone. Drop overview ownership first: close only when a
+    // fresh read shows an overview we opened, never toggle on an unknown tree, and
+    // leave remote input held unless that read is already a hidden confirmation.
+    SpaceOverview.shared.shutdown()
     Capture.shared.stopCapture(side: nil, offset: nil) // also shows the pointer again
     injector.releaseAll()
-    virtualDisplay.destroy()
+    virtualDisplays.destroyAll()
     exit(0)
   }
 }
 
-// Killed or hung up: never leave the pointer hidden or frozen. (A crash ends our WindowServer
-// connection, which shows the pointer and frees it by itself; main's helper.on('exit') goes home.)
+// Killed or hung up: never leave the pointer hidden or frozen. A signal has no fresh
+// accessibility read, so it does not toggle Mission Control; an unknown tree stays
+// untouched. (A crash ends our WindowServer connection, which shows the pointer and
+// frees it by itself; main's helper.on('exit') goes home.)
 for sig in [SIGTERM, SIGINT, SIGHUP] {
   signal(sig) { _ in
     CGAssociateMouseAndMouseCursorPosition(1)
@@ -418,3 +502,16 @@ signal(SIGPIPE, SIG_IGN) // main closed a pipe (e.g. the audio fd): just stop wr
 NSApplication.shared.setActivationPolicy(.prohibited)
 log("ready")
 NSApplication.shared.run()
+
+#if MULTI
+/// One way back through a portal (armReturn portals): a display's edge range and the keys held to cross it.
+func portalReturn(_ value: [String: Any]) -> Capture.PortalReturn? {
+  guard let display = value["display"] as? String, let displayID = UInt32(display), CGDisplayIsActive(displayID) != 0,
+        let side = value["side"] as? String, ["left", "right", "top", "bottom"].contains(side),
+        let from = (value["from"] as? NSNumber)?.doubleValue, let to = (value["to"] as? NSNumber)?.doubleValue,
+        from.isFinite, to.isFinite, from >= 0, to <= 1, from < to else { return nil }
+  let modifiers = (value["modifiers"] as? [String]) ?? []
+  guard modifiers.allSatisfy({ ["Command", "Control", "Alt", "Shift"].contains($0) }) else { return nil }
+  return Capture.PortalReturn(display: displayID, side: side, from: from, to: to, modifiers: modifiers)
+}
+#endif

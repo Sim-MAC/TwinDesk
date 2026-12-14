@@ -13,6 +13,53 @@ struct PortalReturnStop {
   let range: ClosedRange<Double>
 }
 
+struct PortalArrivalGuard {
+  let side: String
+  let at: Double
+  var inward: Double
+}
+
+/// True while a recent crossing or local warp still suppresses re-triggering on `side`.
+func portalShouldSuppress(now t: Double, lastCross: Double, cooldown: Double,
+                          arrival: PortalArrivalGuard?, side: String, guardWindow: Double,
+                          minInward: Double = 8) -> Bool {
+  if t - lastCross < cooldown { return true }
+  if let a = arrival, a.side == side, t - a.at < guardWindow, a.inward < minInward { return true }
+  return false
+}
+
+/// Maps a display-local offset from `source` range onto `target` range (matches shared/cursor-portals.js mapOffset).
+func portalMapOffset(_ offset: Double, from source: ClosedRange<Double>, to target: ClosedRange<Double>) -> Double? {
+  guard offset.isFinite, source.lowerBound.isFinite, source.upperBound.isFinite,
+        target.lowerBound.isFinite, target.upperBound.isFinite,
+        source.upperBound > source.lowerBound, target.upperBound > target.lowerBound else { return nil }
+  let t = min(max((offset - source.lowerBound) / (source.upperBound - source.lowerBound), 0), 1)
+  return target.lowerBound + t * (target.upperBound - target.lowerBound)
+}
+
+/// Exact destination 2 pt inside `side` of `display` at `offset` (matches shared/cursor-portals.js entryPoint).
+func portalEntryPoint(display d: CGRect, side: String, offset: Double) -> CGPoint? {
+  guard d.width >= 4, d.height >= 4, offset.isFinite else { return nil }
+  let t = CGFloat(min(max(offset, 0), 1))
+  let x = min(max(d.minX + t * d.width, d.minX + 2), d.maxX - 2)
+  let y = min(max(d.minY + t * d.height, d.minY + 2), d.maxY - 2)
+  switch side {
+  case "top": return CGPoint(x: x, y: d.minY + 2)
+  case "bottom": return CGPoint(x: x, y: d.maxY - 2)
+  case "left": return CGPoint(x: d.minX + 2, y: y)
+  case "right": return CGPoint(x: d.maxX - 2, y: y)
+  default: return nil
+  }
+}
+
+/// Maps a local portal hit along `sourceRange` to its destination point on `targetDisplay`.
+func portalLocalDestination(offset: Double, sourceRange: ClosedRange<Double>,
+                            targetDisplay: CGRect, targetSide: String,
+                            targetRange: ClosedRange<Double>) -> CGPoint? {
+  guard let mapped = portalMapOffset(offset, from: sourceRange, to: targetRange) else { return nil }
+  return portalEntryPoint(display: targetDisplay, side: targetSide, offset: mapped)
+}
+
 // Tests the selected display and interval, not every outer edge on the same desktop side.
 func portalReturnContains(_ p: CGPoint, stop: PortalReturnStop) -> Bool {
   let d = stop.display
@@ -28,6 +75,14 @@ func portalReturnContains(_ p: CGPoint, stop: PortalReturnStop) -> Bool {
   }
   let offset = Double(((vertical ? p.y : p.x) - (vertical ? d.minY : d.minX)) / (vertical ? d.height : d.width))
   return edge && offset >= stop.range.lowerBound && offset <= stop.range.upperBound
+}
+
+// Where along the stop's display edge p is, 0-1 of that display (the driver maps it back onto its own portal).
+func portalLocalOffset(_ p: CGPoint, stop: PortalReturnStop) -> Double {
+  let d = stop.display
+  let vertical = stop.side == "left" || stop.side == "right"
+  let t = vertical ? (p.y - d.minY) / max(1, d.height) : (p.x - d.minX) / max(1, d.width)
+  return min(max(Double(t), 0), 1)
 }
 
 func portalSharedEdgeHit(from start: CGPoint, to end: CGPoint, display: CGRect, side: String,

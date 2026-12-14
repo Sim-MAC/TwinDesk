@@ -25,14 +25,26 @@ UI.tab({
     const pcSw = UI.switch((v) => api.setSmb({ connectPc: v }), { label: I18n.t('Connect the shared folder') });
     const openBtn = UI.button(I18n.t('Open'), () => api.openPcShare(), 'small');
     const pcRow = UI.row(I18n.t('Open {name}’s shared folder'), '', [openBtn, pcSw], { literalHint: true });
+    // Multi-device: every other device's folder connected here, each with its Open (smb view().drives).
+    const drivesBox = el('div');
+    let drivesKey = '';
+    const drawDrives = (list) => {
+      const key = JSON.stringify(list);
+      if (key === drivesKey) return;
+      drivesKey = key;
+      drivesBox.replaceChildren(...list.map((d) => {
+        const r = UI.row(I18n.t('Open {device}’s shared folder', { device: d.name }), d.drive || d.path || '', [UI.button(I18n.t('Open'), () => api.openDrive(d.id), 'small')], { literal: true });
+        return r;
+      }));
+    };
     // shared
     const dragSw = UI.switch((v) => api.setFiles({ dragEdge: v }), { label: I18n.t('Drag files across the screen edge') });
-    const dragRow = UI.row(I18n.t('Drag files between computers'), I18n.t('Drag through the screen edge and drop anywhere'), [dragSw], { literalHint: true });
+    const dragRow = UI.row(I18n.t('Drag files between computers'), '', [dragSw], { literalHint: true });
     // Unencrypted file transfers (shared/fastfile.js fxPlain): the switch is on while they're encrypted.
     const encryptSw = UI.switch((v) => api.setFiles({ plain: !v }), { label: I18n.t('Encrypt file transfers') });
     const encryptRow = UI.row(I18n.t('Encrypt file transfers'), '', [encryptSw], { literalHint: true });
     const reveal = UI.switch((v) => api.setFiles({ reveal: v }), { label: I18n.t('Show in Finder') });
-    const clipSw = UI.switch((v) => api.setFiles({ clipReceived: v }), { label: I18n.t('Put received files on the clipboard') });
+    const clipSw = UI.switch((v) => api.setFiles({ clipReceived: v }), { label: I18n.t('Copy to clipboard') });
     const folderRow = UI.row(I18n.t('Save to'), '', [UI.button(I18n.t('Choose…'), () => api.pickDropFolder(), 'small'), UI.button(I18n.t('Downloads'), () => api.resetDropFolder(), 'small')], { literalHint: true });
     const progress = el('div');
     const list = el('div', { class: 'history' });
@@ -43,8 +55,8 @@ UI.tab({
 
     // Send files: drop zone + Choose…
     const zoneText = el('div', { class: 'big', text: I18n.t('Drop files or folders here') });
-    const zone = el('div', { class: 'dropzone' }, [el('div', {}, [zoneText, el('div', { class: 'hint', text: I18n.t('They go to the other computer’s Downloads') })])]);
-    const sendBtn = UI.button(I18n.t('Choose…'), () => api.chooseSendFiles(), 'small');
+    const zone = el('div', { class: 'dropzone' }, [el('div', {}, [zoneText, el('div', { class: 'hint', text: I18n.t('Saved to Downloads on the other device') })])]);
+    const sendBtn = UI.button(I18n.t('Choose…'), () => api.chooseSendFiles(sendIds()), 'small');
     const cancelSendBtn = UI.button(I18n.t('Cancel'), () => api.cancelSend(), 'small'); // what's on its way (not a drag)
     const sendRow = UI.row(I18n.t('Send files'), '', [cancelSendBtn, sendBtn], { literalHint: true });
     const sendBar = el('div', { class: 'bar' }, [el('span')]);
@@ -57,38 +69,85 @@ UI.tab({
       e.preventDefault();
       zone.classList.remove('over');
       // As an array: a FileList reaches the preload as a plain object, which can't be iterated.
-      if (canSend) api.sendFiles(api.pathsOf([...e.dataTransfer.files]));
+      if (canSend) api.sendFiles(api.pathsOf([...e.dataTransfer.files]), sendIds());
     };
     // Dropping anywhere else in the window must not open the file.
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', (e) => e.preventDefault());
 
     // Copy and paste files with shortcuts
-    const keysSw = UI.switch((v) => api.setFiles({ shortcuts: v }), { label: I18n.t('Copy and paste files with shortcuts') });
+    const keysSw = UI.switch((v) => api.setFiles({ shortcuts: v }), { label: I18n.t('Copy and paste files') });
     const copyRec = UI.keyRecorder((v) => api.setFiles({ copyKeys: v }));
     const pasteRec = UI.keyRecorder((v) => api.setFiles({ pasteKeys: v }));
     const keysRow = UI.row(I18n.t('Copy and paste files'), '', [keysSw], { literalHint: true });
-    const copyRow = UI.row(I18n.t('Copy'), I18n.t('Select files in Finder first'), [copyRec]);
+    const copyRow = UI.row(I18n.t('Copy'), '', [copyRec]);
     const pasteRow = UI.row(I18n.t('Paste'), '', [pasteRec], { literalHint: true });
 
-    body.append(
-      UI.card('', [sendRow, zone], { cls: 'keep-on' }),
-      UI.card('', [keysRow, copyRow, pasteRow], { cls: 'keep-on' }),
-      UI.pair(
-        UI.dir('m2w', [shareRow]),
-        UI.dir('w2m', [acceptRow, pcRow]),
-      ),
-      UI.card('', [dragRow, encryptRow], { cls: 'keep-on' }),
-      ...(drive ? [drive.card] : []),
-      progress,
-      ...(outbox ? [outbox.card] : []),
-      UI.card(I18n.t('Arriving files'), [
-        folderRow,
-        UI.row(I18n.t('Show in Finder'), '', [reveal]),
-        UI.row(I18n.t('Put received files on the clipboard'), I18n.t('Files sent here are ready to paste with ⌘V'), [clipSw]),
-      ]),
-      UI.card(I18n.t('Recent'), [list], { actions: [UI.button(I18n.t('Clear'), () => api.clearFiles(), 'small')] }),
-    );
+    // Four tabs listed beside the page: File Sharing, TwinDesk Drive, Shared folders, Settings.
+    // Multi-device (shared/ui-feed.js): who this computer takes files from, whose shared folders connect here,
+    // and which devices Send files goes to (the selected one until picked). All devices by default.
+    const kept = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v === 'all' || Array.isArray(v) ? v : d; } catch (_) { return d; } };
+    const keepIt = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* this window only */ } };
+    const meshDevs = (s) => (UI.meshDevices ? UI.meshDevices(s, 'files', { in: !!(s.files && s.files.acceptDrops) }) : []);
+    const recvPick = UI.pickRow ? UI.pickRow({
+      label: I18n.t('Receive files from'), title: I18n.t('Receive files from'), devices: meshDevs,
+      get: () => kept('td.pick.files.in', 'all'),
+      save: (sel, s) => {
+        keepIt('td.pick.files.in', sel);
+        if (sel === 'all') api.setFiles({ acceptDrops: true });
+        for (const d of meshDevs(s)) { const want = sel === 'all' || sel.includes(d.id); if (d.in !== want) api.setConsent(d.id, 'files', 'in', want); }
+      },
+    }) : null;
+    const foldersPick = UI.pickRow ? UI.pickRow({
+      label: I18n.t('Show shared folders from'), title: I18n.t('Show shared folders from'), devices: meshDevs,
+      get: (s) => ((s.smb || {}).from) || 'all',
+      save: (sel) => api.setSmb({ from: sel }),
+    }) : null;
+    let sendSel = kept('td.pick.files.send', null);
+    const sendPick = UI.pickRow ? UI.pickRow({
+      label: I18n.t('Send to'), title: I18n.t('Send files to'), devices: meshDevs,
+      get: (s) => sendSel || [((s.peers || []).find((p) => p.selected) || {}).id].filter(Boolean),
+      save: (sel) => { sendSel = sel; keepIt('td.pick.files.send', sel); },
+    }) : null;
+    // Multi-device: the devices Send files goes to (none: the selected one); one-to-one, nothing (the partner).
+    function sendIds() {
+      if (!UI.inMesh || !UI.inMesh() || !lastFiles) return undefined;
+      if (sendSel === 'all') return meshDevs(lastFiles).filter((d) => d.connected).map((d) => d.id);
+      return Array.isArray(sendSel) ? sendSel : undefined;
+    }
+    let lastFiles = null;
+    const meshFolders = UI.card(I18n.t('Across devices'), [recvPick && recvPick.el, foldersPick && foldersPick.el].filter(Boolean), { cls: 'keep-on' });
+    const netFolders = UI.titled(I18n.t('Network folders'), UI.pair(
+      UI.dir('m2w', [shareRow]),
+      UI.dir('w2m', [acceptRow, pcRow, drivesBox]),
+    ));
+    const shelf = UI.shelfTab ? UI.shelfTab(api) : null; // File Sharing › File Shelf
+    const sections = UI.tabbed('files', [ // tabs: a bar at the top, one part at a time
+      { id: 'share', title: I18n.t('Send & receive'), cards: [
+        UI.card(I18n.t('Send'), [...(sendPick ? [sendPick.el] : []), sendRow, zone, progress], { cls: 'keep-on' }),
+        netFolders,
+        meshFolders,
+        outbox ? outbox.card : null,
+        UI.card(I18n.t('Recent'), [list], { actions: [
+          (UI.withNew || ((b) => b))(UI.button(I18n.t('File Shelf'), () => api.showFileShelf(), 'small'), 'file-shelf'),
+          UI.button(I18n.t('Clear'), () => api.clearFiles(), 'small'),
+        ] }),
+      ] },
+      { id: 'shelf', title: I18n.t('File Shelf'), cards: [shelf ? shelf.card : null] }, // shared/ui-shelf.js
+      { id: 'drive', title: I18n.t('TwinDesk Drive'), cards: [drive ? drive.card : null] },
+      { id: 'folders', title: I18n.t('Shared folders'), cards: drive ? [drive.folders, drive.invites] : [] },
+      { id: 'settings', title: I18n.t('Settings'), cards: [
+        UI.card(I18n.t('Shortcuts'), [keysRow, copyRow, pasteRow], { cls: 'keep-on' }),
+        UI.card(I18n.t('Transfers'), [dragRow, encryptRow], { cls: 'keep-on' }),
+        UI.card(I18n.t('Received files'), [
+          folderRow,
+          UI.row(I18n.t('Show in Finder'), '', [reveal]),
+          UI.row(I18n.t('Copy to clipboard'), '', [clipSw]),
+        ]),
+      ] },
+    ]);
+    body.append(sections);
+    if (UI.shelfTabNew) UI.shelfTabNew(body, I18n.t('File Shelf')); // New until the tab is opened
 
     let key = '';
     let progressKey = '';
@@ -96,7 +155,14 @@ UI.tab({
       const f = s.files;
       const m = s.smb;
       if (!f || !m) return;
+      sections.spy();
+      lastFiles = s;
+      const inMesh = !!(UI.inMesh && UI.inMesh());
+      netFolders.hidden = inMesh; // Multi-device: Across devices says it per device
+      meshFolders.hidden = !inMesh;
+      for (const r of [recvPick, foldersPick, sendPick]) if (r) r.render(s);
       if (drive) drive.update(s);
+      if (shelf) shelf.update(s);
       if (outbox) outbox.update(f);
       const pc = UI.peer(s).name;
       // Send files
@@ -139,6 +205,7 @@ UI.tab({
       acceptSw.set(f.acceptDrops);
       pcSw.set(m.connectPc);
       openBtn.hidden = !m.mounted && !m.wifi;
+      drawDrives(api.openDrive && Array.isArray(m.drives) ? m.drives.filter((d) => (d.drive || d.path) && !d.selected) : []);
       pcRow.setHint(!m.connectPc ? ''
         : m.mounted ? I18n.t('In Finder’s sidebar')
           : m.mounting ? I18n.t('Connecting…')
@@ -177,7 +244,7 @@ UI.tab({
           el('span', { class: `hist-dir ${r.dir}`, title: UI.fill(r.dir === 'out' ? I18n.t('Sent to {name}') : I18n.t('From {name}')) }, [UI.icon(r.dir === 'out' ? 'up' : 'down')]),
           el('div', { class: 'hist-text' }, [
             el('div', { class: 'hist-preview', text: r.name }),
-            el('div', { class: 'hint', text: `${r.ok ? (r.dir === 'in' ? tilde(r.path) : r.where || pc) : I18n.t('Failed: {error}', { error: r.error })} · ${UI.ago(r.at)}` }),
+            el('div', { class: 'hint', text: `${r.ok ? (r.dir === 'in' ? tilde(r.path) : r.where || pc) : I18n.t('Failed: {error}', { error: r.error })}, ${UI.ago(r.at)}` }),
           ]),
           r.dir === 'in' && r.ok ? UI.button(I18n.t('Show'), () => api.revealDrop(f.recent.indexOf(f.recent.find((x) => x.at === r.at))), 'small') : null,
         ]))

@@ -61,7 +61,11 @@
 
   // ---- video ----
 
+  let appFrame = null;
+
   function codecOf(sps) {
+    const hevc = hevcCodecOf(sps);
+    if (hevc) return hevc;
     // Annex B: find the SPS NAL (type 7); profile, constraints and level are the next three bytes.
     for (let i = 0; i + 4 < sps.length; i++) {
       if (sps[i] === 0 && sps[i + 1] === 0 && sps[i + 2] === 1 && (sps[i + 3] & 0x1f) === 7) {
@@ -72,28 +76,104 @@
     return 'avc1.42e01f';
   }
 
+  // H.265 (an iPhone on the cable, ios-control's stream): its config packet is VPS, SPS and PPS. The
+  // codec string comes from the SPS's profile_tier_level (ISO/IEC 14496-15 E.3): hvc1.<space><profile>.
+  // <compatibility, bits reversed>.<tier><level>[.<constraint bytes>]. null: not H.265.
+  function hevcCodecOf(cfg) {
+    for (let i = 0; i + 5 < cfg.length; i++) {
+      if (cfg[i] !== 0 || cfg[i + 1] !== 0 || cfg[i + 2] !== 1 || ((cfg[i + 3] >> 1) & 0x3f) !== 33) continue;
+      const raw = [];
+      let zeros = 0;
+      for (let j = i + 5; j < cfg.length && raw.length < 14; j++) { // past the NAL header, emulation bytes out
+        const b = cfg[j];
+        if (zeros >= 2 && b === 3) { zeros = 0; continue; }
+        zeros = b === 0 ? zeros + 1 : 0;
+        raw.push(b);
+      }
+      if (raw.length < 13) return null;
+      const ptl = raw.slice(1, 13);
+      const space = ['', 'A', 'B', 'C'][ptl[0] >> 6];
+      const tier = (ptl[0] >> 5) & 1 ? 'H' : 'L';
+      const profile = ptl[0] & 0x1f;
+      let compat = 0;
+      for (let k = 0; k < 32; k++) if ((((ptl[1] << 24) | (ptl[2] << 16) | (ptl[3] << 8) | ptl[4]) >>> k) & 1) compat |= 1 << (31 - k);
+      const cons = ptl.slice(5, 11);
+      let last = cons.length;
+      while (last > 0 && cons[last - 1] === 0) last--;
+      const tail = cons.slice(0, last).map((b) => '.' + b.toString(16).toUpperCase()).join('');
+      return `hvc1.${space}${profile}.${(compat >>> 0).toString(16).toUpperCase()}.${tier}${ptl[11]}${tail}`;
+    }
+    return null;
+  }
+
+  let rail = null;
+  let minimized = false;
+  let heldFrame = null;
+  let videoEpoch = 0;
+
+  function releaseHeldFrame() {
+    if (heldFrame) heldFrame.close();
+    heldFrame = null;
+  }
+
+  function paintFrame(frame) {
+    // A picture a little larger than the screen it shows (an iPhone's encoder pads to its blocks,
+    // without saying so in the stream): the screen's part only.
+    const fw = frame.displayWidth;
+    const fh = frame.displayHeight;
+    const crop = size && size.width <= fw && size.height <= fh && fw - size.width < 32 && fh - size.height < 32;
+    const w = crop ? size.width : fw;
+    const h = crop ? size.height : fh;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      fit();
+    }
+    ctx.drawImage(frame, 0, 0, w, h, 0, 0, w, h);
+  }
+
+  function paintHeldFrame() {
+    if (!heldFrame) return;
+    try { paintFrame(heldFrame); } finally { releaseHeldFrame(); }
+  }
+
+  window.addEventListener('beforeunload', () => { videoEpoch++; releaseHeldFrame(); });
   function makeDecoder(codec) {
     if (decoder && decoder.state !== 'closed') try { decoder.close(); } catch {}
+    releaseHeldFrame();
+    const epoch = ++videoEpoch;
     decoder = new VideoDecoder({
       output: (frame) => {
-        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-          canvas.width = frame.displayWidth;
-          canvas.height = frame.displayHeight;
-          fit();
+        if (epoch !== videoEpoch) { frame.close(); return; }
+        if (kind === 'app' && minimized && !rail?.recording()) {
+          releaseHeldFrame();
+          heldFrame = frame;
+        } else {
+          releaseHeldFrame();
+          try {
+            paintFrame(frame);
+            if (vcam) vcam.push(frame, frame.displayWidth, frame.displayHeight);
+          } finally { frame.close(); }
         }
-        ctx.drawImage(frame, 0, 0);
-        if (vcam) vcam.push(frame, frame.displayWidth, frame.displayHeight);
-        frame.close();
         if (!status.hidden) setStatus('');
+        if (kind === 'app' && appFrame) {
+          api.send({ t: 'appFrame', capture: appFrame });
+          appFrame = null;
+        }
       },
       error: (e) => {
+        if (epoch !== videoEpoch) return;
+        releaseHeldFrame();
         console.warn('decoder', e.message);
         // The GPU's decoder refused this stream (some drivers, a high H.264 level): the window waited
         // for the picture for good (#233), as a closed decoder takes nothing more. Software from then on.
         if (hwDecode) {
           hwDecode = false;
           console.warn('decoder: trying software decoding');
-          setTimeout(() => { makeDecoder(codec); waitingKey = true; needKey(); }, 0);
+          setTimeout(() => {
+            if (epoch !== videoEpoch) return;
+            makeDecoder(codec); waitingKey = true; needKey();
+          }, 0);
           return;
         }
         needKey();
@@ -131,6 +211,7 @@
   });
 
   api.on('status', (s) => {
+    if (kind === 'app' && typeof s.appFrame === 'string') appFrame = s.appFrame;
     if (s.via) {
       const el = document.getElementById('via');
       I.literal(el, s.via === 'usb' ? 'USB' : 'Wi-Fi');
@@ -139,6 +220,8 @@
       I.translate(el);
       el.hidden = false;
     }
+    if (s.closed || s.error) { appFrame = null; releaseHeldFrame(); }
+    if (s.closed) videoEpoch++;
     if (s.error) {
       closedStatus = null;
       if (s.errorKey) setStatus(s.errorKey, s.errorVars);
@@ -165,6 +248,7 @@
     canvas.style.transform = [mirrored ? 'scaleX(-1)' : '', turn ? `rotate(${turn}deg)` : ''].join(' ').trim(); // Camera › Mirror: after the turn
   }
   if (vcam) vcam.onRotate((deg, mir) => { turn = deg; mirrored = !!mir; fit(); });
+
   new ResizeObserver(() => {
     fit();
     // An app window: its virtual display follows the window (device pixels).
@@ -274,8 +358,32 @@
   let rightDragging = false;
   let rightStart = null;
 
+  // A touchscreen on this computer (#316): each finger is one of the phone's, so a tap taps, a swipe
+  // swipes and two fingers pinch, without the mouse's right-click Back or hover. The canvas takes
+  // touches itself (touch-action: none in phoneview.css), or Chromium would pan with them and cancel.
+  const fingers = new Map(); // pointerId -> the phone's pointer id, 0..9
+  const fingerDown = (e) => {
+    let id = 0;
+    const used = new Set(fingers.values());
+    while (used.has(id) && id < 9) id++;
+    if (used.has(id)) return; // ten already
+    fingers.set(e.pointerId, id);
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+    api.send({ t: 'touch', action: ACTION.DOWN, pointer: id, ...at(e) });
+  };
+  const fingerMove = (e) => {
+    if (fingers.has(e.pointerId)) api.send({ t: 'touch', action: ACTION.MOVE, pointer: fingers.get(e.pointerId), ...at(e) });
+  };
+  const fingerUp = (e) => {
+    if (!fingers.has(e.pointerId)) return;
+    try { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch {}
+    api.send({ t: 'touch', action: ACTION.UP, pointer: fingers.get(e.pointerId), ...at(e) });
+    fingers.delete(e.pointerId);
+  };
+
   canvas.addEventListener('pointerdown', (e) => {
     canvas.focus();
+    if (e.pointerType === 'touch') return fingerDown(e);
     if (e.button === 1) return api.send({ t: 'nav', key: 'home' });
     if (e.button === 2) {
       canvas.setPointerCapture(e.pointerId);
@@ -291,6 +399,7 @@
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return fingerMove(e);
     if (rightDown && rightStart) {
       const dist = Math.hypot(e.clientX - rightStart.clientX, e.clientY - rightStart.clientY);
       if (!rightDragging && dist > 5) {
@@ -307,6 +416,7 @@
   });
 
   const up = (e) => {
+    if (e.pointerType === 'touch') return fingerUp(e);
     try { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch {}
     if (e.button === 2 && rightDown) {
       if (rightDragging) {
@@ -326,6 +436,7 @@
   };
   canvas.addEventListener('pointerup', up);
   canvas.addEventListener('pointercancel', (e) => {
+    if (e.pointerType === 'touch') return fingerUp(e);
     try { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch {}
     if (rightDown) {
       if (rightDragging) api.send({ t: 'touch', action: ACTION.UP, pointer: FINGER, ...at(e) });
@@ -341,6 +452,7 @@
   // Off the picture: the mouse stops hovering there (left hovering, the phone's edges and gesture
   // navigation stop answering touches until it restarts).
   canvas.addEventListener('pointerleave', (e) => {
+    if (e.pointerType === 'touch') return;
     if (!down && !rightDown) api.send({ t: 'touch', action: ACTION.HOVER_EXIT, pointer: -1, ...at(e) });
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -377,11 +489,34 @@
   // arrows that swipe are worked out in phoneview.js (shared/phonechat.js).
   const onKey = (e) => {
     if (e.metaKey && (e.code === 'KeyW' || e.code === 'KeyQ') && e.type === 'keydown') return;
+    if (e.isComposing || e.keyCode === 229) return; // the IME's (Korean, Chinese, Japanese): its text comes from ime below
     e.preventDefault();
     api.send({ t: 'key', code: e.code, down: e.type === 'keydown', repeat: e.repeat, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey, altGr: !!(e.getModifierState && e.getModifierState('AltGraph')) }); // key: what it types here (shared/phonetype.js)
   };
   window.addEventListener('keydown', onKey);
   window.addEventListener('keyup', onKey);
+
+  // This computer's IME (Korean, Chinese, Japanese…, #447): it composes only into a text field, so
+  // one stays focused out of sight. What it commits goes to the phone as text (the phone's keyboard
+  // never sees the keys it took); the keys it doesn't take are kept from the field (onKey) and go as keys.
+  const ime = document.createElement('textarea');
+  ime.setAttribute('aria-hidden', 'true');
+  ime.tabIndex = -1;
+  ime.style.cssText = 'position:fixed;left:-1000px;top:0;width:10px;height:10px;opacity:0;pointer-events:none';
+  document.body.appendChild(ime);
+  const typed = (text) => { if (text) api.send({ t: 'text', text: String(text).slice(0, 1000) }); };
+  const tapKey = (code) => { api.send({ t: 'key', code, key: code, down: true }); api.send({ t: 'key', code, key: code, down: false }); };
+  ime.addEventListener('compositionend', (e) => { typed(e.data); setTimeout(() => { ime.value = ''; }, 0); });
+  ime.addEventListener('beforeinput', (e) => {
+    if (e.inputType === 'insertCompositionText') return; // being composed: it comes at compositionend
+    e.preventDefault();
+    if (e.inputType === 'insertText') typed(e.data); // committed without a composition
+    else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') tapKey('Enter'); // Enter that ended a composition
+  });
+  const imeFocus = () => { if (document.activeElement !== ime) ime.focus({ preventScroll: true }); };
+  window.addEventListener('focus', imeFocus);
+  document.addEventListener('pointerup', () => setTimeout(imeFocus, 0));
+  imeFocus();
   window.addEventListener('blur', () => {
     if (rightDown) {
       if (rightDragging) api.send({ t: 'touch', action: ACTION.UP, pointer: FINGER, x: 0, y: 0 });
@@ -430,6 +565,10 @@
   if (pinBtn) pinBtn.onclick = () => { api.send({ t: 'pin' }); canvas.focus(); };
   api.on('opts', (m) => {
     if (!m) return;
+    if (kind === 'app' && typeof m.minimized === 'boolean') {
+      minimized = m.minimized;
+      if (!minimized) paintHeldFrame();
+    }
     if (pinBtn && typeof m.pinned === 'boolean') { pinBtn.classList.toggle('active', m.pinned); pinBtn.setAttribute('aria-pressed', String(m.pinned)); }
     if (powerBtn && typeof m.screenOff === 'boolean') powerBtn.classList.toggle('active', m.screenOff);
     if (enterBtn && typeof m.enterSends === 'boolean') enterBtn.classList.toggle('active', m.enterSends);
@@ -461,7 +600,16 @@
   // The side rail (shared/mirror-rail.js): Screenshot, Record, volume, Rotate, Power; the title bar's
   // rail button shows or hides it. Not in the hidden sound and mic windows.
   if (window.MirrorRail && kind !== 'sound' && kind !== 'mic' && kind !== 'netsound') {
-    window.MirrorRail({ api, canvas, kind, sound: () => (actx && player ? { actx, node: player } : null) }).mount(document.querySelector('#bar .tools'));
+    rail = window.MirrorRail({ api, canvas, kind, sound: () => (actx && player ? { actx, node: player } : null) });
+    // Screenshots and new recordings consume the canvas, including a static frame held while minimized.
+    for (const control of rail.controls) {
+      if (control.k === 'shot' || control.k === 'rec') {
+        const orig = control.el.onclick;
+        if (typeof orig === 'function') control.el.onclick = function (e) { paintHeldFrame(); return orig.call(this, e); };
+        control.el.addEventListener('click', paintHeldFrame, { capture: true });
+      }
+    }
+    rail.mount(document.querySelector('#bar .tools'));
   }
   canvas.focus();
 })();

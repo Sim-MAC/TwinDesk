@@ -38,6 +38,7 @@
     wifi: 'M2.5 7.5a11 11 0 0 1 15 0 M5 10.3a7.3 7.3 0 0 1 10 0 M7.6 13a3.5 3.5 0 0 1 4.8 0 M10 15.8v.1',
     hotspot: 'M10 10.5v.1 M7.3 13a3.8 3.8 0 0 1 0-5.2 M12.7 7.8a3.8 3.8 0 0 1 0 5.2 M4.8 15.4a7.3 7.3 0 0 1 0-10.2 M15.2 5.2a7.3 7.3 0 0 1 0 10.2',
     disconnect: 'M8.5 11.5l-1 1a3 3 0 0 1-4.2-4.2l2.2-2.2 M11.5 8.5l1-1a3 3 0 0 1 4.2 4.2l-2.2 2.2 M3 3l14 14',
+    send: 'M3 5h5l1.5 2H17v9H3z M10 14.5v-5 M7.8 11.5 10 9.3l2.2 2.2',
   };
   // A button's words, its icon kept.
   const label = (b, text) => { const n = [...b.childNodes].find((x) => x.nodeType === 3); if (n) n.nodeValue = text; else b.append(text); };
@@ -125,7 +126,7 @@
           if (level == null) return;
           batt.firstChild.style.width = Math.max(2, Math.min(100, level)) + '%';
           batt.classList.toggle('low', level <= 20);
-          battText.textContent = t('{level}%{charging}', { level, charging: charging ? ' · ' + t('Charging') : '' });
+          battText.textContent = t('{level}%{charging}', { level, charging: charging ? ', ' + t('Charging') : '' });
         },
         // [[label, value]…]: the ones with a value; dd: an element in place of a value.
         setFacts(list) {
@@ -515,14 +516,14 @@
           if (nk !== notifKey) {
             notifKey = nk;
             notifList.replaceChildren(...(history.length ? history.map((item) => {
-              const text = [item.subtitle, item.body].filter(Boolean).join(' · ');
+              const text = [item.subtitle, item.body].filter(Boolean).join(', ');
               const code = otpOf([item.title, item.body].join(' '));
               const copy = code ? UI.button(t('Copy {code}', { code }), () => api.copyText(code), 'small') : null;
               // A phone's: its own buttons (Mark as read…), and × dismisses it there too (shared/notifacts.js).
               const acts = phone && api.notifReply ? (item.actions || []).map((a, i) => UI.button(a, () => api.notifReply({ id: item.id, act: i }), 'small')) : [];
               const x = phone && api.notifReply ? UI.button('×', () => api.notifReply({ id: item.id, dismiss: true }), 'small') : null;
               if (x) { x.title = t('Dismiss'); x.setAttribute('aria-label', t('Dismiss')); }
-              const r = row([item.appName || item.app, item.title].filter(Boolean).join(' · '), (text || t('Notification')) + ' · ' + UI.ago(item.at), [copy, ...acts, x]);
+              const r = row([item.appName || item.app, item.title].filter(Boolean).join(', '), (text || t('Notification')) + ', ' + UI.ago(item.at), [copy, ...acts, x]);
               // Its buttons on a line of their own under the words, which keep the row's width.
               if (copy || acts.length || x) r.classList.add('dv-notif');
               const icon = (nf.historyIcons || {})[item.app];
@@ -545,8 +546,8 @@
               el('span', { class: 'hist-dir ' + h.dir, title: t(h.dir === 'out' ? 'Sent to {name}' : 'From {name}', { name: devName }) }, [UI.icon(h.dir === 'out' ? 'up' : 'down')]),
               h.image && h.image.thumb ? el('img', { class: 'hist-thumb', src: h.image.thumb, alt: '' }) : null,
               el('div', { class: 'hist-text' }, [
-                el('div', { class: 'hist-preview', text: h.image ? (h.image.shot ? t('Screenshot') : t('Picture')) + ' · ' + h.image.w + ' × ' + h.image.h : String(h.text || '').replace(/\s+/g, ' ').trim() || t('(whitespace)') }),
-                el('div', { class: 'hint', text: t(h.dir === 'out' ? 'To {name}' : 'From {name}', { name: devName }) + ' · ' + UI.ago(h.at) }),
+                el('div', { class: 'hist-preview', text: h.image ? (h.image.shot ? t('Screenshot') : t('Picture')) + ', ' + h.image.w + ' × ' + h.image.h : String(h.text || '').replace(/\s+/g, ' ').trim() || t('(whitespace)') }),
+                el('div', { class: 'hint', text: t(h.dir === 'out' ? 'To {name}' : 'From {name}', { name: devName }) + ', ' + UI.ago(h.at) }),
               ]),
               (() => { // Open / Email / Call for a link, an address, a number (shared/clipact.js)
                 const a = !h.image && api.openClip && window.ClipAct && ClipAct.of(h.text);

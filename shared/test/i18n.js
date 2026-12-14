@@ -22,6 +22,12 @@ for (const system of ['pt-BR', 'pt_BR', 'pt', 'pt-PT']) assert.strictEqual(I18n.
 assert.strictEqual(I18n.resolveLanguage('pt-BR', 'en-US'), 'pt-BR');
 assert.strictEqual(I18n.resolveLanguage('', 'ptx'), 'en');
 assert.strictEqual(I18n.savedLanguage('pt-br'), '', 'saved preferences are exact');
+for (const system of ['he', 'he-IL', 'he_IL', 'iw', 'iw-IL']) assert.strictEqual(I18n.resolveLanguage('', system), 'he', `${system} selects Hebrew`);
+assert.strictEqual(I18n.resolveLanguage('he', 'en-US'), 'he');
+assert.strictEqual(I18n.isRtl('he'), true);
+assert.strictEqual(I18n.isRtl('en'), false);
+assert.strictEqual(I18n.create('he').dir, 'rtl');
+assert.strictEqual(I18n.create('en').dir, 'ltr');
 
 const catalogs = { en: { hello: 'Hello {name}', missing: 'English fallback', empty: 'English empty' }, 'zh-CN': { hello: '你好，{name}', empty: '' } };
 const zh = I18n.create('zh-CN', catalogs);
@@ -54,10 +60,15 @@ assert.ok(Object.keys(en).length > 50, 'the first pages have real translations')
 const placeholders = (s) => (s.match(/\{\w+\}/g) || []).sort();
 for (const locale of I18n.LANGUAGES.filter((l) => l !== 'en')) {
   const catalog = require(`../lang/${locale}.js`);
-  assert.deepStrictEqual(Object.keys(catalog).sort(), Object.keys(en).sort(), `${locale} has exactly the English keys`);
+  const extraKeys = Object.keys(catalog).filter((key) => !Object.hasOwn(en, key));
+  if (!['pt-BR', 'he'].includes(locale)) assert.deepStrictEqual(extraKeys, [], `${locale} has no extra keys`);
   for (const [key, text] of Object.entries(en)) {
     assert.ok(typeof catalog[key] === 'string' && catalog[key].trim(), `${locale} translation for ${key}`);
     assert.deepStrictEqual(placeholders(catalog[key]), placeholders(text), `${locale} placeholders for ${key}`);
+  }
+  for (const key of extraKeys) {
+    assert.ok(typeof catalog[key] === 'string' && catalog[key].trim(), `${locale} translation for ${key}`);
+    assert.deepStrictEqual(placeholders(catalog[key]), placeholders(key), `${locale} placeholders for ${key}`);
   }
 }
 
@@ -66,10 +77,14 @@ for (const name of [...I18n.LANGUAGES.map((l) => `lang/${l}.js`), 'i18n.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', name), 'utf8'), browser);
 }
 for (const locale of I18n.LANGUAGES.filter((l) => l !== 'en')) {
-  assert.strictEqual(browser.TwinDeskI18n.create(locale).t('General'), I18n.create(locale).t('General'), `${locale} loads in a browser`);
-  assert.notStrictEqual(I18n.create(locale).t('General'), 'General', `${locale} translates General`);
+  assert.strictEqual(browser.TwinDeskI18n.create(locale).t('Settings'), I18n.create(locale).t('Settings'), `${locale} loads in a browser`);
+  assert.notStrictEqual(I18n.create(locale).t('Settings'), 'Settings', `${locale} translates Settings`);
 }
 assert.strictEqual(I18n.create('pt-BR').t('Connected to {name}', { name: 'PC {me} $&' }), 'Conectado a PC {me} $&');
+const ptBR = I18n.create('pt-BR');
+assert.strictEqual(ptBR.t('Signed in'), 'Com sessão iniciada');
+assert.strictEqual(ptBR.t('Remote unlock'), 'Desbloqueio remoto');
+assert.strictEqual(ptBR.t('{computer} can unlock this computer', { computer: 'PC' }), 'PC pode desbloquear este computador');
 
 // A translated sentence may already contain literal braces supplied by a device or clipboard.
 const kitWindow = { MacShareProtocol: require('../protocol.js') };

@@ -21,11 +21,12 @@ EV=$(node -p "require('./node_modules/electron/package.json').version")
 # iPhone app signing's helper (ios-signer/, shared/iossign.js). Optional: without cargo, or its target,
 # the app leaves that page's work out.
 TWINDESK_SIGNER_ANY_IPA=1 ../ios-signer/build.sh "$ARCH" || echo "note: no iOS signing helper in this build" >&2
+# A cabled iPhone's input (ios-control/, iosusb.js). Optional too: without it its screen shows, untouchable.
+../ios-control/build.sh "$ARCH" || echo "note: no iOS control helper in this build" >&2
 
-# TwinDesk for Android with notification access, which the Mac installs on a phone over wireless
-# debugging (phone-bridge.js): the newest full build from android/dist, if one was built.
-FULL_APK=$(ls "$ROOT"/android/dist/*-full.apk 2>/dev/null | sort | tail -1)
-if [ -n "$FULL_APK" ]; then cp "$FULL_APK" vendor/twindesk-android-full.apk; else echo "note: no android/dist/*-full.apk — the app won't offer the full Android build"; fi
+# TwinDesk for Android with notification access isn't in the app: Install downloads it from the
+# release (shared/androidfull.js). An earlier build's copy goes.
+rm -f vendor/twindesk-android-full.apk
 
 # adb for wireless debugging (phone-bridge.js), fetched once into mac/vendor/adb (scripts/fetch-adb.sh).
 sh scripts/fetch-adb.sh
@@ -43,6 +44,9 @@ cp -R "$ROOT/android/app/src/main/assets/web/." "$STAGE/android-web/"
 cp "$ROOT"/mac-helper/.build/release/macshare-helper "$ROOT"/mac-helper/.build/release/macshare-helper-multi "$ROOT"/mac-helper/.build/release/macshare-dockstub "$ROOT"/mac-helper/.build/release/macshare-calls "$ROOT"/mac-helper/.build/release/macshare-iosusb "$ROOT"/mac-helper/.build/release/libtwindesk-nowplaying.dylib "$STAGE/mac-helper/.build/release/"
 if [ -f "$ROOT/ios-signer/bin/$ARCH/twindesk-ios-signer" ]; then
   mkdir -p "$STAGE/ios-signer/bin/$ARCH" && cp "$ROOT/ios-signer/bin/$ARCH/twindesk-ios-signer" "$STAGE/ios-signer/bin/$ARCH/"
+fi
+if [ -f "$ROOT/ios-control/bin/$ARCH/twindesk-ios-control" ]; then
+  mkdir -p "$STAGE/ios-control/bin/$ARCH" && cp "$ROOT/ios-control/bin/$ARCH/twindesk-ios-control" "$STAGE/ios-control/bin/$ARCH/"
 fi
 cp -R node_modules/ws "$STAGE/node_modules/"
 mkdir -p "$STAGE/mac/node_modules" && cp -R node_modules/ws "$STAGE/mac/node_modules/"
@@ -74,7 +78,7 @@ cat > dist/extra.plist <<'EOF'
   <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>TwinDesk</string><key>CFBundleURLSchemes</key><array><string>macshare</string></array></dict></array>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>ru</string><string>tr</string><string>pt-BR</string></array>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>ru</string><string>tr</string><string>pt-BR</string><string>de</string><string>es</string><string>he</string></array>
   <key>NSHumanReadableCopyright</key><string>Copyright (C) 2026 inukaasith. GPL-3.0.</string>
 </dict></plist>
 EOF
@@ -86,7 +90,7 @@ EOF
   --no-prune --asar=false --out=dist --overwrite --quiet
 
 APP="dist/TwinDesk-darwin-$ARCH/TwinDesk.app"
-cp -R locales/zh-Hans.lproj locales/ru.lproj locales/tr.lproj locales/pt-BR.lproj "$APP/Contents/Resources/"
+cp -R locales/zh-Hans.lproj locales/ru.lproj locales/tr.lproj locales/pt-BR.lproj locales/de.lproj locales/es.lproj locales/he.lproj "$APP/Contents/Resources/"
 rm -rf dist/TwinDesk.app && mv "$APP" dist/ && rm -rf "dist/TwinDesk-darwin-$ARCH" "$STAGE" dist/extra.plist
 # The Share menu extension (mac-helper/Sources/macshare-share), sandboxed as macOS requires.
 APPEX=dist/TwinDesk.app/Contents/PlugIns/MacShareShare.appex
@@ -240,7 +244,7 @@ else
   # One signature over the whole bundle (helpers first), so the edited Info.plist is sealed. With
   # TwinDesk's own certificate macOS keeps its permissions across updates; ad-hoc works, but each
   # update asks for them again.
-  for b in "$APP"/Contents/Resources/app/mac-helper/.build/release/* "$APP"/Contents/Resources/app/ios-signer/bin/*/*; do [ -f "$b" ] && codesign --force $SIGN "$ID" "$b"; done
+  for b in "$APP"/Contents/Resources/app/mac-helper/.build/release/* "$APP"/Contents/Resources/app/ios-signer/bin/*/* "$APP"/Contents/Resources/app/ios-control/bin/*/*; do [ -f "$b" ] && codesign --force $SIGN "$ID" "$b"; done
   codesign --force $SIGN "$ID" -i org.macshare.mac "$APP/Contents/MacOS/twindesk-vcam"
   codesign --force --deep $SIGN "$ID" "$APP"
   codesign --force $SIGN "$ID" --entitlements dist/share.entitlements "$APPEX" # --deep dropped its sandbox

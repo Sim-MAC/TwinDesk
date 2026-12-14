@@ -198,12 +198,77 @@
         for (const tl of p.tiles) grid.append(tileEl(tl, grid));
         const frame = el('div', { class: 'deck-phone' }, [grid]);
         frame.style.setProperty('--ratio', L.orient === 'portrait' ? '9 / 16' : '16 / 9');
+        paintLook(frame, L.look);
         stage.replaceChildren(frame, el('p', { class: 'deck-tip', text: t('Click an empty place to add a tile. Drag a tile to move it, or onto a page’s name; drag its corner to resize it.') }));
       }
 
       // A tile as the phone draws it: its symbol, name and what it shows now (a level, a state).
+      // ago / left in ms → "2 h 13 min", "4 min", "now".
+      const dur = (ms) => {
+        const m = Math.round(Math.max(0, ms) / 60000);
+        if (m < 1) return t('now');
+        if (m < 60) return t('{n} min', { n: m });
+        const h = Math.floor(m / 60);
+        return m % 60 ? t('{h} h {m} min', { h, m: m % 60 }) : t('{h} h', { h });
+      };
+      const AGENT = { claude: 'Claude Code', codex: 'Codex' };
+      const STATE = { working: 'Working', waiting: 'Your turn', idle: 'Idle' };
+      // The Mixer, Agents, Usage and Build widgets as the device draws them, from deckState.
+      function widgetFace(tl, n) {
+        const a = tl.action;
+        const head = (title) => el('span', { class: 'deck-w-head' }, [Icons.svg(M.iconOf(tl), 16), el('span', { text: title })]);
+        const rows = (list, max) => el('span', { class: 'deck-w-rows' }, list.slice(0, max));
+        const max = tl.h * 2 + (tl.h > 1 ? 1 : 0);
+        if (a.what === 'mixer') {
+          const list = (dev && dev.mix) || [];
+          n.replaceChildren(head(t('Volume mixer')), list.length ? rows(list.map((x) => {
+            const bar = el('span', { class: 'deck-tile-bar' }, [el('span')]);
+            bar.firstChild.style.width = `${Math.round((x.muted ? 0 : x.level) * 100)}%`;
+            return el('span', { class: `deck-w-row${x.muted ? ' off' : ''}` }, [el('span', { class: 'deck-w-name', text: x.name }), bar]);
+          }), max) : el('span', { class: 'deck-tile-sub', text: t('No app is playing sound') }));
+          return true;
+        }
+        if (a.what === 'agents') {
+          const list = ((dev && dev.agents && dev.agents.sessions) || []).filter((x) => !a.tool || x.tool === a.tool);
+          n.replaceChildren(head(a.tool ? AGENT[a.tool] : t('Coding agents')), list.length ? rows(list.map((x) => el('span', { class: 'deck-w-row' }, [
+            el('span', { class: `deck-w-dot ${x.state}` }),
+            el('span', { class: 'deck-w-name', text: x.title || x.project || AGENT[x.tool] }),
+            el('span', { class: 'deck-w-meta', text: `${x.project && x.title ? `${x.project}, ` : ''}${t(STATE[x.state])}` }),
+          ])), max) : el('span', { class: 'deck-tile-sub', text: t('No sessions in the last 6 hours') }));
+          return true;
+        }
+        if (a.what === 'quota') {
+          const list = ((dev && dev.agents && dev.agents.usage) || []).filter((x) => !a.tool || x.tool === a.tool);
+          n.replaceChildren(head(t('Agent usage')), list.length ? rows(list.map((x) => {
+            const kids = [el('span', { class: 'deck-w-name', text: `${AGENT[x.tool]}, ${t(x.label)}` }),
+              el('span', { class: 'deck-w-meta', text: x.limited ? t('Limit reached, resets in {time}', { time: dur(x.left) }) : x.left != null ? t('Resets in {time}', { time: dur(x.left) }) : '' })];
+            if (x.used != null) { const bar = el('span', { class: 'deck-tile-bar' }, [el('span')]); bar.firstChild.style.width = `${Math.round(x.used * 100)}%`; kids.push(bar); }
+            return el('span', { class: `deck-w-row${x.limited ? ' bad' : ''}` }, kids);
+          }), max) : el('span', { class: 'deck-tile-sub', text: t('No usage window open') }));
+          return true;
+        }
+        if (a.what === 'build') {
+          const b = ((dev && dev.builds) || []).find((x) => x.repo === a.repo && (!a.branch || x.branch === a.branch));
+          const st = !b || b.error ? '' : b.status !== 'completed' ? 'working' : b.conclusion === 'success' ? 'ok' : b.conclusion === 'failure' ? 'bad' : 'idle';
+          const word = { working: t('Running'), ok: t('Passed'), bad: t('Failed'), idle: b ? t(b.conclusion === 'cancelled' ? 'Cancelled' : 'Skipped') : '' }[st];
+          const kids = [head(a.repo ? a.repo.split('/')[1] : t('Build status'))];
+          if (!a.repo) kids.push(el('span', { class: 'deck-tile-sub', text: t('Choose a repository') }));
+          else if (!b) kids.push(el('span', { class: 'deck-tile-sub', text: t('Loading…') }));
+          else if (b.error) kids.push(el('span', { class: 'deck-tile-sub', text: t(b.error) }));
+          else {
+            kids.push(el('span', { class: 'deck-w-row' }, [el('span', { class: `deck-w-dot ${st}` }), el('span', { class: 'deck-w-name', text: `${word}, ${b.name}` })]));
+            if (tl.h > 1) kids.push(el('span', { class: 'deck-w-meta', text: b.title }));
+            kids.push(el('span', { class: 'deck-w-meta', text: `${b.branch || ''}${b.ago != null ? `, ${dur(b.ago)}` : ''}` }));
+            if (tl.w > 1) kids.push(el('span', { class: 'deck-w-runs' }, (b.runs || []).slice().reverse().map((r) => el('span', { class: `deck-w-dot ${r === 'success' ? 'ok' : r === 'failure' ? 'bad' : /queued|in_progress|waiting|pending/.test(r) ? 'working' : 'idle'}` }))));
+          }
+          n.replaceChildren(...kids);
+          return true;
+        }
+        return false;
+      }
       function tileFace(tl, n) {
         const a = tl.action;
+        if (a.k === 'widget' && ['mixer', 'agents', 'quota', 'build'].includes(a.what)) { n.classList.add('widget-list'); if (widgetFace(tl, n)) return; }
         const sym = tl.icon && !M.SYMBOLS.includes(tl.icon) ? null : Icons.svg(M.iconOf(tl), tl.w > 1 || tl.h > 1 ? 26 : 22);
         const parts = [
           el('span', { class: 'deck-tile-icon' }, [sym || el('span', { class: 'deck-emoji', text: tl.icon })]),
@@ -226,6 +291,7 @@
         });
         n.style.gridArea = `${tl.y + 1} / ${tl.x + 1} / span ${tl.h} / span ${tl.w}`;
         n.style.setProperty('--tile', tl.color);
+        n.classList.toggle('widget', tl.action.k === 'widget');
         n.classList.toggle('light', luminance(tl.color) > 0.6);
         if (!runs(tl.action)) n.classList.add('cant');
         tileFace(tl, n);
@@ -481,7 +547,7 @@
               const list = (dev && dev.bt && dev.bt.devices) || [];
               out.push(field(t('Device'), pick([
                 { value: '', label: dev ? t('Choose a paired device') : t('Loading…') },
-                ...list.map((d) => ({ value: d.id, label: d.name + (d.connected ? ` · ${t('connected')}` : '') })),
+                ...list.map((d) => ({ value: d.id, label: d.name + (d.connected ? ` (${t('connected')})` : '') })),
                 ...(a.id && !list.some((d) => d.id === a.id) ? [{ value: a.id, label: a.name }] : []),
               ], a.id, (id) => {
                 const d = list.find((x) => x.id === id);
@@ -537,13 +603,43 @@
             out.push(obsSetup(o));
             break;
           }
+          case 'widget':
+            if (a.what === 'agents' || a.what === 'quota') {
+              out.push(field(t('Agent'), pick([{ value: '', label: t('All of them') }, { value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex' }], a.tool || '', (v) => act({ tool: v })),
+                a.what === 'agents' ? t('Read from the agents’ own session files on this computer.') : t('Claude Code: its five-hour window. Codex: the share used and resets it reports.')));
+            }
+            if (a.what === 'build') {
+              const r = input(a.repo || '', () => {}, { placeholder: t('owner/repository or its GitHub link'), spellcheck: false });
+              r.onchange = () => set((x) => { x.action = M.action({ ...x.action, repo: r.value }); });
+              const br = input(a.branch || '', () => {}, { placeholder: t('Every branch'), spellcheck: false });
+              br.onchange = () => act({ branch: br.value.trim() });
+              out.push(field(t('Repository'), r, a.repo ? '' : t('GitHub Actions runs of a public repository; a private one needs a token.')), field(t('Branch'), br));
+              out.push(gitHubField());
+            }
+            break;
           case 'nav':
-            if (a.what === 'page') out.push(field(t('Page'), pick(space().pages.map((x) => ({ value: x.id, label: x.name })), a.to, (to) => act({ to }))));
-            if (a.what === 'space') out.push(field(t('Space'), pick(L.spaces.map((x) => ({ value: x.id, label: x.name })), a.to, (to) => act({ to }))));
+            // No target yet (just added, or its page was removed): a first entry to pick from (#394).
+            if (a.what === 'page') out.push(field(t('Page'), pick([...(a.to ? [] : [{ value: '', label: t('Choose a page') }]), ...space().pages.map((x) => ({ value: x.id, label: x.name }))], a.to, (to) => act({ to }))));
+            if (a.what === 'space') out.push(field(t('Space'), pick([...(a.to ? [] : [{ value: '', label: t('Choose a space') }]), ...L.spaces.map((x) => ({ value: x.id, label: x.name }))], a.to, (to) => act({ to }))));
             break;
           default:
         }
         return out;
+      }
+      // A GitHub token for private repositories: kept sealed on this computer, never shown back.
+      let ghHas = null;
+      function gitHubField() {
+        const box = el('div', { class: 'deck-path-row' });
+        const draw = () => {
+          if (!api.deckGitHub) return box.replaceChildren();
+          if (ghHas === null) { api.deckGitHub().then((r) => { ghHas = !!(r && r.hasToken); draw(); }).catch(() => {}); return undefined; }
+          const tok = el('input', { type: 'password', attrs: { placeholder: ghHas ? t('Saved') : t('Optional'), autocomplete: 'off', spellcheck: 'false' } });
+          const saveBtn = UI.button(t('Save'), async () => { if (!tok.value.trim()) return; const r = await api.deckGitHub(tok.value); ghHas = !!(r && r.hasToken); draw(); refresh(); }, 'small');
+          const clear = UI.button(t('Remove'), async () => { await api.deckGitHub(null); ghHas = false; draw(); }, 'small');
+          return box.replaceChildren(tok, saveBtn, ...(ghHas ? [clear] : []));
+        };
+        draw();
+        return field(t('Token'), box, t('A fine-grained token with read access to Actions. Stays on this computer.'));
       }
       // OBS Studio's connection (shared/obs.js): whether it answers, its port and password. The
       // password stays on this computer (sealed); the field never shows it back.
@@ -825,6 +921,129 @@
         return el('div', { class: 'deck-display' }, [c]);
       }
 
+      // ---- the look (#362): the editor's phone shows it as the device will ----
+      function paintLook(frame, lk) {
+        const k = lk || M.LOOK;
+        frame.classList.toggle('look-glass', k.style === 'glass');
+        frame.classList.toggle('look-outline', k.style === 'outline');
+        frame.style.setProperty('--deck-gap', `${k.gap}px`);
+        frame.style.setProperty('--deck-radius', `${Math.round(k.radius * 0.9)}px`);
+        frame.style.setProperty('--deck-text', String(k.text));
+        if (k.bg) frame.style.setProperty('--deck-bg', k.bg); else frame.style.removeProperty('--deck-bg');
+        frame.style.setProperty('--deck-dim', String((k.dim == null ? 28 : k.dim) / 100));
+        frame.style.setProperty('--deck-blur', `${k.blur || 0}px`);
+        frame.classList.toggle('has-alpha', !!k.alpha);
+        frame.style.setProperty('--deck-alpha', `${k.alpha || 100}%`);
+        frame.classList.toggle('look-wall', wallPreview);
+      }
+      // The preview over a sample wallpaper, as the phone shows its own (remembered here only).
+      let wallPreview = true;
+      try { wallPreview = localStorage.getItem('deck.wallPreview') !== '0'; } catch (_) {}
+      // A change while dragging a slider: the preview follows, the save comes on release.
+      const preview = (patch) => { const f = stage.querySelector('.deck-phone'); if (f) paintLook(f, { ...L.look, ...patch }); };
+      function drawLook() {
+        const lk = L.look || M.LOOK;
+        const same = (a) => ['style', 'text', 'gap', 'radius', 'bg', 'dim', 'alpha', 'blur'].every((k) => a[k] === lk[k]);
+        const names = { classic: t('Classic'), glass: t('Glass'), minimal: t('Minimal'), big: t('Big text'), dashboard: t('Dashboard') };
+        const presets = el('div', { class: 'deck-looks' }, Object.entries(M.LOOKS).map(([id, v]) => {
+          const sw = el('span', { class: 'deck-look-sw' }, ['#0a84ff', '#30b94d', '#ff9f0a', '#bf5af2', '#2c2c2e', '#ff3b30'].map((c) => {
+            const x = el('span');
+            x.style.borderRadius = `${Math.round(v.radius / 4)}px`;
+            x.style.background = v.style === 'outline' ? 'transparent' : v.style === 'glass' ? `color-mix(in srgb, ${c} 45%, transparent)` : c;
+            if (v.style === 'outline') x.style.boxShadow = `inset 0 0 0 1.5px ${c}`;
+            return x;
+          }));
+          sw.style.background = v.bg || '#0c0c0e';
+          sw.style.gap = `${Math.max(1, Math.round(v.gap / 3))}px`;
+          const b = el('button', { class: `deck-look${same(v) ? ' on' : ''}` }, [sw, el('span', { text: names[id] })]);
+          b.onclick = () => change(() => { L.look = { ...v }; });
+          return b;
+        }));
+        const style = UI.segmented(M.STYLES.map((v) => ({ value: v, label: { solid: t('Solid'), glass: t('Glass'), outline: t('Outline') }[v] })), (v) => change(() => { L.look.style = v; }));
+        style.set(lk.style);
+        const slider = (key, min, max, step, fmt) => {
+          const sl = UI.slider({ min, max, step, format: fmt }, (v) => change(() => { L.look[key] = v; }));
+          sl.set(lk[key]);
+          const input = sl.el.querySelector('input');
+          if (input) input.addEventListener('input', () => preview({ [key]: Number(input.value) }));
+          return sl;
+        };
+        const text = slider('text', 0.8, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`);
+        const gap = slider('gap', 0, 24, 1, (v) => `${v}`);
+        const radius = slider('radius', 0, 28, 1, (v) => `${v}`);
+        const dim = slider('dim', 0, 90, 1, (v) => `${v}%`);
+        const alpha = slider('alpha', 0, 100, 5, (v) => (v < 10 ? t('Automatic') : `${v}%`));
+        const blur = slider('blur', 0, 30, 1, (v) => (v ? `${v}` : t('Off')));
+        const wall = UI.switch((v) => { wallPreview = v; try { localStorage.setItem('deck.wallPreview', v ? '1' : '0'); } catch (_) {} preview({}); }, { label: t('Preview over a wallpaper') });
+        wall.set(wallPreview);
+        const bg = el('input', { type: 'color', value: lk.bg || '#0c0c0e', attrs: { 'aria-label': t('Background') } });
+        bg.oninput = () => preview({ bg: bg.value });
+        bg.onchange = () => change(() => { L.look.bg = bg.value; });
+        const bgReset = UI.button(t('Default'), () => change(() => { L.look.bg = ''; }), 'small');
+        bgReset.disabled = !lk.bg;
+        return UI.card(t('Look'), [
+          UI.row(t('Start from'), t('Then adjust it below. The phone shows changes at once.'), [presets]),
+          UI.row(t('Tiles'), t('Solid colours, see-through glass, or outlines'), [style.el]),
+          UI.row(t('Text size'), '', [text.el]),
+          UI.row(t('Spacing'), t('Between tiles'), [gap.el]),
+          UI.row(t('Corners'), '', [radius.el]),
+          UI.row(t('Background'), t('Behind the tiles, unless the Deck shows your wallpaper'), [bg, bgReset]),
+          UI.row(t('Tile opacity'), t('Automatic: see-through over the wallpaper, solid otherwise'), [alpha.el]),
+          UI.row(t('Wallpaper dimming'), t('How much the phone’s wallpaper is darkened behind the tiles'), [dim.el]),
+          UI.row(t('Wallpaper blur'), t('Android 12 and later'), [blur.el]),
+          UI.row(t('Preview over a wallpaper'), t('Shows the preview above with a sample wallpaper'), [wall.el]),
+        ]);
+      }
+
+      // Ready-made pages, and a page or the whole Deck as a file to share (#362).
+      function drawShare() {
+        const tpl = { media: t('Media'), dev: t('Development'), gaming: t('Gaming'), stream: t('Streaming') };
+        const s = space();
+        const tiles = s.kind === 'tiles';
+        const templates = el('div', { class: 'deck-templates' }, M.TEMPLATES.map((id) => {
+          const b = UI.button(tpl[id], () => change(() => {
+            const sp = space().kind === 'tiles' ? space() : L.spaces.find((x) => x.kind === 'tiles');
+            if (!sp || sp.pages.length >= 20) return;
+            const p = M.template(id, L.orient, { mixer: caps.mixer !== false });
+            p.name = tpl[id];
+            sp.pages.push(p);
+            spaceId = sp.id;
+            pageId = p.id;
+            selId = '';
+          }), 'small');
+          return b;
+        }));
+        const save = (obj, name) => {
+          const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+          const a = el('a', { attrs: { href: URL.createObjectURL(blob), download: name } });
+          document.body.append(a);
+          a.click();
+          setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        };
+        const fileName = (n) => `${String(n || 'Deck').replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'Deck'}.twindesk-deck.json`;
+        const note = el('span', { class: 'deck-share-note' });
+        const pick = el('input', { type: 'file', attrs: { accept: '.json,application/json', hidden: '' } });
+        pick.onchange = () => {
+          const f = pick.files && pick.files[0];
+          pick.value = '';
+          if (!f) return;
+          if (f.size > 2e6) { note.textContent = t('That file is too big for a Deck'); return; }
+          f.text().then((txt) => {
+            const obj = JSON.parse(txt);
+            if (obj && obj.twindesk === 'deck' && !window.confirm(t('Replace the whole Deck with the one in this file?'))) return;
+            const r = M.fromFile(obj, L, spaceId);
+            change(() => { L = r.layout; if (r.spaceId) spaceId = r.spaceId; if (r.pageId) pageId = r.pageId; selId = ''; });
+          }).catch((e) => { note.textContent = t(e && e.message && /Deck|page|space/.test(e.message) ? e.message : 'That isn’t a TwinDesk Deck file'); });
+        };
+        const exportPage = UI.button(t('Export this page'), () => { const o = M.pageFile(L, space().id, page().id); if (o) save(o, fileName(page().name)); }, 'small');
+        exportPage.disabled = !tiles;
+        return UI.card(t('Pages to share'), [
+          UI.row(t('Add a ready-made page'), t('Laid out for the phone held sideways; edit it like any other page'), [templates]),
+          UI.row(t('Share'), t('A page or the whole Deck as a file, for another computer or a friend. Files, folders and scripts of this computer aren’t included.'), [exportPage, UI.button(t('Export the Deck'), () => save(M.deckFile(L), fileName('Deck')), 'small')]),
+          UI.row(t('Import'), t('A page joins this space; a whole Deck replaces this one'), [UI.button(t('Import…'), () => pick.click(), 'small'), note, pick]),
+        ]);
+      }
+
       // ---- gestures ----
       function drawGestures() {
         const pg = UI.switch((v) => change(() => { L.swipe.pages = v; }), { label: t('Swipe between pages') });
@@ -833,7 +1052,7 @@
         sp.set(L.swipe.spaces);
         const or = UI.segmented([{ value: 'landscape', label: t('Landscape') }, { value: 'portrait', label: t('Portrait') }], (v) => change(() => { L.orient = v; }));
         or.set(L.orient || 'landscape');
-        gestures.replaceChildren(UI.card(t('On the phone'), [
+        gestures.replaceChildren(drawLook(), drawShare(), UI.card(t('On the phone'), [
           UI.row(t('Hold the phone'), t('The Deck opens full screen this way up'), [or.el]),
           UI.row(t('Swipe between pages'), t('Off: switch pages with the page bar, or a Go to page tile'), [pg.el]),
           UI.row(t('Three-finger swipe between spaces'), t('Off: switch spaces with the space bar, or a Go to space tile'), [sp.el]),

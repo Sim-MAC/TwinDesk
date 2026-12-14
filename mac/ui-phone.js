@@ -82,6 +82,7 @@ UI.tab({
 
     // ---- settings ----
     const sound = UI.switch((v) => api.setPhone({ sound: v }), { label: I18n.t('Phone sound') });
+    const keepPanelOff = UI.switch((v) => api.setPhone({ keepPanelOff: v }), { label: I18n.t('Keep phone screen off while using apps') });
     const quality = UI.select([
       { value: '4', label: I18n.t('Data saver (4 Mb/s)') }, { value: '8', label: I18n.t('Balanced (8 Mb/s)') },
       { value: '16', label: I18n.t('Sharp (16 Mb/s)') }, { value: '24', label: I18n.t('Sharpest (24 Mb/s)') },
@@ -94,6 +95,7 @@ UI.tab({
     const optsCard = UI.card(I18n.t('Settings'), [
       UI.row(I18n.t('Phone sound in the screen window'), I18n.t('Android 11 or later'), [sound]),
       UI.row(I18n.t('Picture'), I18n.t('For the screen window and app windows'), [quality]),
+      UI.row(I18n.t('Keep phone screen off while using apps'), I18n.t('Opening from sleep can briefly light the phone, and the phone may require an unlock.'), [keepPanelOff]),
       UI.row(I18n.t('Return sends messages'), I18n.t('In WhatsApp, Instagram and Telegram, in a phone window or with this keyboard on the phone. ⇧Return: a new line'), [enterSends]),
       UI.row(I18n.t('Arrow keys swipe'), I18n.t('In a phone window: up and down through feeds, Reels and Shorts, left and right through pages. Off: they move the cursor'), [arrowSwipe]),
       UI.row(I18n.t('Type as a hardware keyboard'), I18n.t('Keys reach the phone as from a USB keyboard, in the layout set on the phone (Settings › System › Keyboard › Physical keyboard), so every symbol and accented letter comes out as it does there. Needs wireless debugging. Off: keys go as Android key codes in the US layout'), [uhid]),
@@ -107,7 +109,9 @@ UI.tab({
     const viaRow = UI.row(I18n.t('Mouse and keyboard'), '', [via.el]);
     const viaCard = UI.card('', [viaRow]);
     const rezume = UI.rezumeCard ? UI.rezumeCard() : { el: UI.el('div', { hidden: true }), update() {} }; // the phone's ReZume (shared/ui-rezume.js; not in Multi-device)
-    body.append(notConnected, hero, rezume.el, viaCard, adbCard, appsCard, winCard, optsCard);
+    // The phone's apps fill the page; how it connects and its options open from the gear on its card.
+    body.append(notConnected);
+    UI.gearView(body, { topCard: hero, main: [rezume.el, appsCard, winCard], settings: [viaCard, adbCard, optsCard] });
 
     let appsKey = '';
     let winKey = '';
@@ -134,9 +138,9 @@ UI.tab({
       if (!c) return;
 
       h1.textContent = c.name;
-      desc.textContent = [info.maker && info.model ? `${info.maker} ${info.model}` : info.model, info.release && `${ios ? (info.platform === 'ipados' ? 'iPadOS' : 'iOS') : 'Android'} ${info.release}`].filter(Boolean).join(' · ');
+      desc.textContent = [info.maker && info.model ? `${info.maker} ${info.model}` : info.model, info.release && `${ios ? (info.platform === 'ipados' ? 'iPadOS' : 'iOS') : 'Android'} ${info.release}`].filter(Boolean).join(', ');
       name.textContent = c.name;
-      sub.textContent = [c.usb ? I18n.t('USB cable') : '', UI.state.client && UI.state.client.transport === 'ble' ? I18n.t('Bluetooth') : '', c.rttMs != null ? `${c.rttMs} ms` : I18n.t('Connected'), info.battery != null ? I18n.t(info.charging ? 'Battery {percent}%, charging' : 'Battery {percent}%', { percent: info.battery }) : ''].filter(Boolean).join(' · ');
+      sub.textContent = [c.usb ? I18n.t('USB cable') : '', UI.state.client && UI.state.client.transport === 'ble' ? I18n.t('Bluetooth') : '', c.rttMs != null ? `${c.rttMs} ms` : I18n.t('Connected'), info.battery != null ? I18n.t(info.charging ? 'Battery {percent}%, charging' : 'Battery {percent}%', { percent: info.battery }) : ''].filter(Boolean).join(', ');
       if (UI.phoneWall) dev.style.setProperty('--phone-wall', UI.phoneWall);
       else if (info.colors && info.colors.length) dev.style.setProperty('--phone-wall', `linear-gradient(160deg, ${info.colors.join(', ')}${info.colors.length === 1 ? `, ${info.colors[0]}` : ''})`);
       else dev.style.removeProperty('--phone-wall');
@@ -158,7 +162,7 @@ UI.tab({
       adbPill.textContent = ready && br.inputBlocked ? I18n.t('Touch blocked') : label;
       adbRow.setHint(off ? (/direct Wi-Fi/.test(br.message) ? messageText(br.message) : I18n.t('Wireless debugging is off on the phone. The screen and ADB control need it; Accessibility doesn’t.')) : ready && br.inputBlocked ? I18n.t('The screen works, but Xiaomi refuses touch, mouse and keyboard from here. On the phone: Settings › Developer options › USB debugging (Security settings): on (it asks for a Mi account).')
         : ready ? I18n.t('The phone’s screen, touch, mouse and keyboard, and its clipboard in the background') : messageText(br.message));
-      pairRow.hidden = br.state !== 'needsPair' && !br.canPair;
+      pairRow.hidden = !['needsPair', 'waitingWifi', 'connecting', 'error'].includes(br.state) && !br.canPair; // #387: also while wireless debugging is off or still looking, not only after 5 misses
       steps.set(br.state === 'needsPair' ? I18n.t('TwinDesk pairs with the phone’s wireless debugging once. After that the phone’s screen, apps, mouse and keyboard work without this step.') : '');
       if (UI.adbBle(s, adbCard, adbRow, adbPill)) { pairRow.hidden = how.hidden = howBtn.hidden = true; steps.set(''); }
 
@@ -175,6 +179,7 @@ UI.tab({
       const settings = ph.settings || {};
       sound.set(!!settings.sound);
       quality.set(String(settings.bitrateMbps || 8));
+      keepPanelOff.set(settings.keepPanelOff === true);
       wall.set(settings.wallpaper !== false);
       enterSends.set(settings.enterSends !== false);
       uhid.set(settings.uhid === true);

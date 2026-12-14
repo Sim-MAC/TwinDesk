@@ -26,7 +26,7 @@ function notifPeers(mesh, notifs) {
     mesh: e.mesh,
     pool: true,
     send: (msg) => {
-      if (e.notifPool !== true) return false;
+      if (e.notifPool !== true || !notifs._sendsTo(e.id)) return false; // and our pair with it sends (consent)
       // The app's icon (sent once per app and device session), kept out of the pool's own copies.
       const { _icon, ...rest } = msg;
       const icon = _icon ? notifs.iconsOut.take(e.id, rest.app, _icon) : undefined;
@@ -47,6 +47,7 @@ class Notifs extends EventEmitter {
     super();
     this.bus = opts.bus;
     this.mesh = opts.mesh;
+    this.consent = opts.consent || null; // shared/consent.js: each device's own Send / Receive (else the settings' for all)
     this.getSettings = opts.getSettings;
     this.saveSettings = opts.saveSettings || (() => {});
     this.helper = opts.helper;
@@ -103,8 +104,18 @@ class Notifs extends EventEmitter {
   _anyAccepts() {
     return this.bus.connectedIds().some((id) => {
       const e = this.mesh.get(id);
-      return !!e && e.notifPool === true;
+      return !!e && e.notifPool === true && this._sendsTo(id);
     });
+  }
+
+  // Our pair with that device: our notifications go there / theirs show here (shared/consent.js).
+  _sendsTo(id) {
+    return this.consent ? this.consent.get(id, 'notifs', 'out') : !!this.cfg.send;
+  }
+
+  _takes(id) {
+    if (this.consent && this.cfg.takeAll) return true; // Receive all notifications (Multi-device)
+    return this.consent ? this.consent.get(id, 'notifs', 'in') : !!this.cfg.receive;
   }
 
   _selfName() {
@@ -118,7 +129,7 @@ class Notifs extends EventEmitter {
   }
 
   _sendPolicy(id) {
-    this.bus.send(id, { t: T.NOTIF_POLICY, accept: !!this.cfg.receive, rich: require('../../shared/notifpop.js').popupOn(this.cfg) }); // rich: pictures and live progress, only for TwinDesk's pop-ups
+    this.bus.send(id, { t: T.NOTIF_POLICY, accept: this._takes(id), rich: require('../../shared/notifpop.js').popupOn(this.cfg) }); // rich: pictures and live progress, only for TwinDesk's pop-ups
   }
 
   applySettings() {
@@ -152,7 +163,7 @@ class Notifs extends EventEmitter {
   // for the Notifications tab.
   _watch() {
     if (!this.helper.running) return;
-    const on = !!(this.cfg.send && this._anyAccepts()) || !!this.webWant;
+    const on = this._anyAccepts() || !!this.webWant;
     this.helper.request('notifWatch', { on }).then((r) => this._setAccess(r.readable ? 'ok' : 'noAccess'), () => {});
   }
 
@@ -183,7 +194,7 @@ class Notifs extends EventEmitter {
     if (this.webWant && !(this.cfg.muted || []).includes(app)) {
       this.emit('notif', { id: str(ev.id, 64), app, appName: str(ev.appName, 100), title: str(ev.title), subtitle: str(ev.subtitle), body: this.cfg.hideText ? '' : str(ev.body), at: Math.round(Number(ev.at)) || Date.now() });
     }
-    if (this.cfg.send && !(this.cfg.muted || []).includes(app) && this._anyAccepts()) {
+    if (!(this.cfg.muted || []).includes(app) && this._anyAccepts()) {
       const r = this.pool.publish({
         t: T.NOTIF, id: str(ev.id, 64), app, appName: str(ev.appName, 100), title: str(ev.title), subtitle: str(ev.subtitle),
         body: this.cfg.hideText ? '' : str(ev.body), at: Math.round(Number(ev.at)) || Date.now(), on: this._selfName(),
@@ -195,12 +206,39 @@ class Notifs extends EventEmitter {
   }
 
   // A notification from another device: relayed by the pool, shown here once when fresh.
+  // The apps seen from each device (newest last, a few dozen each), kept for this run.
+  _seen(origin, m) {
+    const app = str(m.app, 200);
+    if (!origin || !app) return;
+    if (!this.seenFrom) this.seenFrom = new Map();
+    let one = this.seenFrom.get(origin);
+    if (!one) { one = new Map(); this.seenFrom.set(origin, one); if (this.seenFrom.size > 32) this.seenFrom.delete(this.seenFrom.keys().next().value); }
+    one.delete(app);
+    one.set(app, str(m.appName, 100) || app);
+    if (one.size > 60) one.delete(one.keys().next().value);
+  }
+
+  // Per device: [{app, name, hidden}], the apps seen from it and the ones hidden from it (Who shares what).
+  appsFrom() {
+    const out = {};
+    const hiddenFrom = (this.cfg && this.cfg.fromApps) || {};
+    const ids = new Set([...(this.seenFrom ? this.seenFrom.keys() : []), ...Object.keys(hiddenFrom)]);
+    for (const id of ids) {
+      const list = new Map(this.seenFrom && this.seenFrom.get(id));
+      for (const [app, name] of Object.entries(hiddenFrom[id] || {})) if (!list.has(app)) list.set(app, name);
+      out[id] = [...list].map(([app, name]) => ({ app, name, hidden: !!(hiddenFrom[id] && hiddenFrom[id][app] !== undefined) })).sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return out;
+  }
+
   _show(m, from) {
-    if (!this.cfg.receive) return;
+    if (!this._takes(from)) return;
     const r = this.pool.receive(from, m);
+    if (r.fresh && r.msg.o && r.msg.o !== from && !this._takes(r.msg.o)) return; // relayed from a device whose notifications we don't take
     if (!r.fresh || !this.Notification || !this.Notification.isSupported()) return;
     if (this.guard.repeat('in', m.app, m.title, m.body)) return; // a repeat of what was just shown
-    if (hidden(this, m)) return; // an app set to Hide (Notifications): not kept either
+    this._seen(r.msg.o || from, m); // the apps each device sends, for Who shares what › Notifications
+    if (hidden(this, m, r.msg.o || from)) return; // an app set to Hide (Notifications, or from that device): not kept either
     const origin = this._nameOf(r.msg.o, m.on, from);
     const appName = str(m.appName, 100);
     // The recent ones, for Overview and Messages' chat apps; buttons and Reply go back to the device.
@@ -246,6 +284,7 @@ class Notifs extends EventEmitter {
       sent: this.sent,
       shown: this.shown,
       apps: [...this.apps.values()].sort((a, b) => b.at - a.at).slice(0, 40),
+      appsFrom: this.appsFrom(), // per device: its apps and which are hidden here (Who shares what › Notifications)
       ...this.historyView(),
     };
   }

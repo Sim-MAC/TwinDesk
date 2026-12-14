@@ -20,6 +20,8 @@ struct OverviewView: View {
                 if core.connected && (core.dev.can.contains(.volume) || core.dev.can.contains(.lock)) { controls }
             } right: {
                 if core.connected, let n = core.media.now { NowPlayingCard(now: n) }
+                if core.connected { UnlockCard() }
+                if core.connected { MeshCard() }
                 if core.connected { PcClipCard(); PcNotifsCard() }
                 if !core.connected {
                     VStack(alignment: .leading, spacing: 10) {
@@ -85,6 +87,14 @@ struct OverviewView: View {
             TileDef(id: "notifHistory", label: tr("Notification history"), symbol: "clock.arrow.circlepath", color: Page.notifications.color,
                     state: tr("{count} items", ["count": core.history.notifs().count])) { ui.history = "notifs" },
         ]
+        // The Deck's pages: a Quick action opens the full-screen Deck on that page.
+        for s in core.deck.spaces where s.str("kind") != "windows" {
+            for p in (s["pages"] as? [JSON]) ?? [] {
+                let pid = p.str("id")
+                defs.append(TileDef(id: "deckpage:" + pid, label: p.str("name", max: 30).isEmpty ? tr("Deck") : p.str("name", max: 30), symbol: "square.grid.2x2.fill",
+                                    color: Color(red: 0.37, green: 0.36, blue: 0.9), has: core.deck.offered, state: tr("Deck page")) { ui.deckPage = pid; ui.cover = .deck })
+            }
+        }
         // Deck tiles added to the quick actions (the Deck's tile editor): they run there as on the Deck page.
         for item in TileLayout.load(core.store).items where item.id.hasPrefix("deck:") {
             let tid = String(item.id.dropFirst(5))
@@ -105,6 +115,10 @@ struct OverviewView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 14) {
             CardHeader(symbol: osSymbol(core.host?.os ?? "mac"), color: Color(white: 0.45), title: core.host?.name ?? tr("Computer"))
+            if let b = core.dev.battery {
+                Label(batteryText(b, core.dev.charging), systemImage: core.dev.charging ? "battery.100.bolt" : b <= 20 ? "battery.25" : "battery.75")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             if core.dev.can.contains(.volume) {
                 HStack(spacing: 10) {
                     Image(systemName: "speaker.fill").foregroundStyle(.secondary)
@@ -129,6 +143,39 @@ struct OverviewView: View {
 }
 // When this TwinDesk stops opening (a sideloaded build's 7 days), and Refresh: through the computer
 // when App refresh is set up, else to its page to set it up.
+// Biometric unlock on Overview (Core/Unlock.swift): while a computer is connected the card and its Unlock button
+// are always here, as on the computers' Overview; Unlock works once everything is set, else the line says what's missing.
+struct UnlockCard: View {
+    @EnvironmentObject var core: Core
+    var body: some View {
+        let _ = core.tick
+        let u = core.unlock
+        if u.connected {
+            let s = u.state
+            let ready = u.on && u.supported && s != nil && s!.set && s!.on
+            let detail: String = {
+                guard let s = s else { return tr("Unlock needs TwinDesk Professional on the computer (free)") }
+                if !u.supported { return tr("Set up Face ID or Touch ID on this iPhone first") }
+                if !s.on { return s.off.isEmpty ? tr("Turn on Allow phones on the computer: Biometric unlock") : tr(s.off) }
+                if !u.on { return tr("Unlock {computer} with Face ID or Touch ID", ["computer": s.name]) }
+                if !s.set { return tr("Add this phone on the computer: Phone unlock › Add a device") }
+                return s.locked ? tr("Locked") : tr("Unlocked")
+            }()
+            VStack(alignment: .leading, spacing: 10) {
+                CardHeader(symbol: u.kind == "face" ? "faceid" : "touchid", color: TDColor.accent, title: tr("Biometric unlock"), detail: detail)
+                HStack(spacing: 10) {
+                    // Off on this phone while the computer allows phones: Turn on here.
+                    if !u.on, u.supported, let s = s, s.on { Button(tr("Turn on")) { u.on = true }.secondaryButton() }
+                    Button(tr("Unlock")) { u.want() }.primaryButton().disabled(!ready).opacity(ready ? 1 : 0.5)
+                }
+                if !u.note.isEmpty { Text(u.note).font(.footnote).foregroundStyle(.secondary) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard()
+        }
+    }
+}
+
 struct ExpiryCard: View {
     @EnvironmentObject var core: Core
     @EnvironmentObject var ui: AppUI
@@ -487,6 +534,11 @@ struct ConnectionView: View {
                      hint: tr("On a cable the session, the screen and files go through it: faster than Wi-Fi. TwinDesk moves onto it by itself."),
                      divider: false) {
                 if core.link.wired { Pill(text: tr("In use")) } else if core.usb.ready { Pill(text: tr("Ready"), color: TDColor.accent) }
+            }
+            // On the cable and not seen on the network: without the cable it wouldn't be found (#448).
+            if core.link.wired, let h = core.link.host, core.discovery.get(h.id) == nil {
+                DenseRow(symbol: "wifi.exclamationmark", title: tr("Not found on Wi-Fi yet"),
+                         hint: tr("To connect without the cable too, join the same Wi-Fi as {name} and allow Local Network in Settings › TwinDesk.", ["name": h.name])) { EmptyView() }
             }
             // On the cable to a computer not paired yet: pair through it (no Wi-Fi needed).
             if let u = core.usb.unpaired, !core.link.wired {

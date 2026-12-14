@@ -34,16 +34,43 @@ struct PortalEdgeTest {
     precondition(!portalReturnContains(CGPoint(x: 150, y: 198), stop: stop), "not yet at the edge")
     precondition(!portalReturnContains(CGPoint(x: 150, y: 200), stop: stop), "not on the selected display")
     let start = CGPoint(x: 150, y: 180), toNeighbor = CGPoint(x: 150, y: 250)
-    precondition(Screens.walk(from: start, to: toNeighbor, stops: [], portalStop: stop, displays: displays) == CGPoint(x: 150, y: 199),
+    precondition(Screens.walk(from: start, to: toNeighbor, stops: [], portalStops: [stop], displays: displays) == CGPoint(x: 150, y: 199),
                  "injected movement stops at the selected occupied edge for a shortcut-free return")
     precondition(Screens.walk(from: start, to: toNeighbor, stops: [], displays: displays) == toNeighbor,
                  "without an active portal the same move goes to the local display")
     let outsideStart = CGPoint(x: 110, y: 180), outsideTarget = CGPoint(x: 110, y: 250)
-    precondition(Screens.walk(from: outsideStart, to: outsideTarget, stops: [], portalStop: stop, displays: displays) == outsideTarget,
+    precondition(Screens.walk(from: outsideStart, to: outsideTarget, stops: [], portalStops: [stop], displays: displays) == outsideTarget,
                  "outside the configured interval movement reaches the local display")
+    precondition(abs(portalLocalOffset(CGPoint(x: 125, y: 199), stop: stop) - 0.25) < 0.0001, "a quarter along the display, for the driver")
     let otherStop = PortalReturnStop(display: left, side: "bottom", range: 0...1)
-    precondition(Screens.walk(from: start, to: toNeighbor, stops: [], portalStop: otherStop, displays: displays) == toNeighbor,
+    precondition(Screens.walk(from: start, to: toNeighbor, stops: [], portalStops: [otherStop], displays: displays) == toNeighbor,
                  "a portal on another display must not stop this one")
+
+    // Local portal destination mapping: left monitor outer left edge -> right monitor outer right edge.
+    let extLeft = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+    let extRight = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+    let dest = portalLocalDestination(offset: 0.4, sourceRange: 0...1, targetDisplay: extRight, targetSide: "right", targetRange: 0...1)!
+    precondition(abs(dest.x - 3430) < 0.001 && abs(dest.y - 432) < 0.001, "maps outer left edge to outer right edge preserving offset")
+    let mapped = portalMapOffset(0.5, from: 0.25...0.75, to: 0.5...1.0)!
+    precondition(abs(mapped - 0.75) < 0.0001, "sub-range offset mapping")
+    precondition(portalLocalDestination(offset: Double.nan, sourceRange: 0...1, targetDisplay: extLeft, targetSide: "left", targetRange: 0...1) == nil)
+    precondition(portalEntryPoint(display: CGRect(x: 0, y: 0, width: 2, height: 2), side: "left", offset: 0.5) == nil)
+
+    // Arrival guard and cooldown prevent immediate re-triggering (no ping-pong after a local warp).
+    let guardAt = PortalArrivalGuard(side: "right", at: 10.0, inward: 0.0)
+    precondition(portalShouldSuppress(now: 10.05, lastCross: 10.0, cooldown: 0.25, arrival: guardAt, side: "right", guardWindow: 0.5),
+                 "suppressed during cooldown on destination edge")
+    precondition(portalShouldSuppress(now: 10.05, lastCross: 10.0, cooldown: 0.25, arrival: guardAt, side: "left", guardWindow: 0.5),
+                 "suppressed during cooldown on any edge")
+    precondition(portalShouldSuppress(now: 10.30, lastCross: 10.0, cooldown: 0.25, arrival: guardAt, side: "right", guardWindow: 0.5),
+                 "still suppressed on arrival side within guard window before moving inward")
+    precondition(!portalShouldSuppress(now: 10.30, lastCross: 10.0, cooldown: 0.25, arrival: guardAt, side: "left", guardWindow: 0.5),
+                 "other sides allowed once cooldown passes")
+    let movedIn = PortalArrivalGuard(side: "right", at: 10.0, inward: 8.0)
+    precondition(!portalShouldSuppress(now: 10.30, lastCross: 10.0, cooldown: 0.25, arrival: movedIn, side: "right", guardWindow: 0.5),
+                 "allowed on arrival side once pointer moved at least 8 pt inward")
+    precondition(!portalShouldSuppress(now: 10.60, lastCross: 10.0, cooldown: 0.25, arrival: guardAt, side: "right", guardWindow: 0.5),
+                 "allowed once guard window expires")
     print("shared-edge portal geometry: ok")
   }
 }

@@ -36,7 +36,7 @@
       ['Camera', 'Mirror, 720p to 4K, the light, zoom and a snapshot for the phone’s camera.'],
       ['Keep on top', 'The phone’s screen and a computer’s shared screen can stay over your other windows: the pin in their toolbar.'],
       ['Deck', 'Tiles on your phone that run shortcuts, media, sound, brightness and Bluetooth on this computer, full screen, with widgets and a window space to arrange your windows.'],
-      ['TwinDesk Drive', 'One folder kept the same on your computers, with no cloud. Each keeps its own copy and works offline. Off until you turn it on, in File Sharing.'],
+      ['TwinDesk Drive', 'One folder synced across your devices, with no cloud. Each keeps its own copy and works offline. Off by default, in File Sharing.'],
       ['Multi-device, out of beta', 'Every computer and phone at once, now with fast files, Camera, Remote, the Deck, ReZume, Drive and a tour of its own.'],
       ['The monitor map', 'In Multi-device, every device’s monitors in one picture: drag them into place and the pointer crosses where they touch.'],
       ['Air mouse and Presentation', 'Point the phone to move the pointer, or run your slides from it, with a laser pointer.'],
@@ -321,7 +321,7 @@
   // Multi-device's own page, last in its tour.
   const MULTI = [['multi'], 'Multi-device', 'Every computer and phone at once. Arrange their monitors on the map so the pointer crosses where they touch, pick a device in the sidebar to see its pages, or go back to one-to-one here.'];
 
-  const pageOf = (ids) => ids.find((id) => document.getElementById('page-' + id));
+  const pageOf = (ids) => ids.find((id) => (UI.pageEl ? UI.pageEl(id) : document.getElementById('page-' + id)));
   const navOf = (id) => document.querySelector(`.nav-item[aria-controls="page-${id}"]`);
 
   function go(id) {
@@ -431,7 +431,7 @@
       go('connection');
       setTimeout(() => {
         const phone = a.use === 'phone';
-        point(document.getElementById('page-connection'), navOf('connection'), 0.42);
+        point(UI.pageEl ? UI.pageEl('connection') : document.getElementById('page-connection'), navOf('connection'), 0.42);
         screen(card, {
           kicker: t('Connect'),
           title: t('Then pair them, once'),
@@ -477,7 +477,7 @@
       if (!f) { done(); return; }
       go(f.id);
       setTimeout(() => {
-        point(document.getElementById('page-' + f.id), navOf(f.id), 0.42);
+        point(UI.pageEl ? UI.pageEl(f.id) : document.getElementById('page-' + f.id), navOf(f.id), 0.42);
         screen(card, {
           kicker: t('What it can do'),
           title: t(f.title),

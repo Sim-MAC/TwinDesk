@@ -47,6 +47,7 @@ struct TwinDeskApp: App {
         WindowGroup {
             RootView()
                 .id(i18n.lang)
+                .environment(\.layoutDirection, i18n.isRtl ? .rightToLeft : .leftToRight)
                 .environmentObject(core)
                 .onOpenURL { core.openURL($0) }
                 .preferredColorScheme((Appearance(rawValue: appearance) ?? .system).scheme)
@@ -59,6 +60,7 @@ struct TwinDeskApp: App {
                 core.clip.appBecameActive()
                 core.hub.appBecameActive()
                 core.files.importInbox()
+                core.unlock.resumed() // a Biometric unlock request that came meanwhile asks now
                 Orientation.reapply() // the Deck or the gamepad still sideways, laid out whole
             case .background:
                 core.setFront(false)

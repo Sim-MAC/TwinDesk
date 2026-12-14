@@ -18,6 +18,7 @@
 //   2 PONG   u64 t_us (echoed)
 //   3 MOVE   u32 route, u32 mn, u32 es, f64 cx, f64 cy      (56 bytes on the wire)
 //   4 EVENTS u8 n, then n × {u32 es, u16 len, JSON}          (the last ≤4 events: redundancy)
+//   5 PAD    u32 n, then a controller state's 12 bytes (shared/pad-share.js; the newest n wins)
 //
 // Exports: InputLane (an EventEmitter: 'up', 'down', 'start', 'move' {route, mn, es, cx, cy},
 // 'event' msg), MoveTotals, MoveApply, EventOrder, LaneDrive, LaneDriven, seal, open, deriveKeys,
@@ -36,7 +37,7 @@ const VER = 1;
 const HDR = 12;
 const TAG = 16;
 const MAX_PACKET = 1200;
-const TYPE = { PING: 1, PONG: 2, MOVE: 3, EVENTS: 4 };
+const TYPE = { PING: 1, PONG: 2, MOVE: 3, EVENTS: 4, PAD: 5 };
 const MOVE_BODY = 28;
 const MOVE_GAP_MS = 2; // at most one MOVE this often (the first at once)
 const TAIL_MS = [8, 24]; // after the last move or event: send it again, in case it was lost
@@ -332,8 +333,11 @@ class InputLane extends EventEmitter {
     this._binding = Promise.resolve(p.port);
     if (!this._natHooked) {
       this._natHooked = true;
-      p.helper.on('event', (name, ev) => this._onNative(name, ev));
-      p.helper.on('exit', () => { this._natPending = null; this._nativeLost(); });
+      const onEvent = (name, ev) => this._onNative(name, ev);
+      const onExit = () => { this._natPending = null; this._nativeLost(); };
+      p.helper.on('event', onEvent);
+      p.helper.on('exit', onExit);
+      this._natUnhook = () => { p.helper.removeListener('event', onEvent); p.helper.removeListener('exit', onExit); };
     }
     console.log(`[lane] native lane ${p.id} (the helper's), port ${p.port}`);
   }
@@ -373,6 +377,9 @@ class InputLane extends EventEmitter {
 
   // The socket, dual-stack where it can be. Resolves the port (0: no lane on this computer).
   bind() {
+    // Closed before this ran, or again after close() dropped _binding (a link refused, replaced
+    // or forgotten at once). 0 is the same "no lane" a failed bind already resolves to.
+    if (this.closed) return Promise.resolve(0);
     if (this.port) return Promise.resolve(this.port);
     if (this._binding) return this._binding;
     const tryBind = (type) => new Promise((resolve) => {
@@ -387,11 +394,15 @@ class InputLane extends EventEmitter {
     this._binding = (async () => {
       let s = await tryBind('udp6');
       this.family = 'udp6';
-      if (!s) {
+      if (!s && !this.closed) {
         s = await tryBind('udp4');
         this.family = 'udp4';
       }
-      if (!s) return 0;
+      // close() during the bind: the socket is not stored yet, so close() could not drop it.
+      if (!s || this.closed) {
+        if (s) try { s.close(); } catch (_) { /* gone */ }
+        return 0;
+      }
       this.sock = s;
       s.on('error', (e) => console.warn(`[lane] ${e.code || e.message}`));
       s.on('message', (pkt, rinfo) => this._onPacket(pkt, rinfo));
@@ -514,6 +525,17 @@ class InputLane extends EventEmitter {
     this._tail('move', this._resendMove);
   }
 
+  // A shared controller's state (shared/pad-share.js): n numbers it, bytes are its 12 (phone-remote.js padBytes).
+  // Complete in itself, so nothing is sent again. False when the lane can't take it (not up, or native).
+  sendPad(n, bytes) {
+    if (!this.keys || this.native || !this.up || !Buffer.isBuffer(bytes) || bytes.length !== 12) return false;
+    const body = Buffer.alloc(16);
+    body.writeUInt32LE(n >>> 0, 0);
+    bytes.copy(body, 4);
+    this._send(TYPE.PAD, body);
+    return true;
+  }
+
   // An event message that already has its es: with the few before it, for redundancy.
   sendEvent(msg) {
     if (!this.keys || typeof msg.es !== 'number') return;
@@ -561,6 +583,10 @@ class InputLane extends EventEmitter {
     const ping = () => {
       if (!this.keys) return;
       if (this.up && performance.now() - this.lastPong > DOWN_AFTER * this.pingEvery + 50) this._setUp(false);
+      if (this.up && performance.now() - (this.vSaid || 0) > 10000) { // Debug › Verbose log › lane
+        this.vSaid = performance.now();
+        try { require('./applog.js').v('lane', `up, rtt ${this.rttMs == null ? '–' : this.rttMs.toFixed(1)} ms, last pong ${Math.round(performance.now() - this.lastPong)} ms ago, pinging every ${this.pingEvery} ms`); } catch (_) { /* no log */ }
+      }
       writeU64(this.pingBody, 0, nowUs());
       this._send(TYPE.PING, this.pingBody);
       // Driving: the latest totals again with each ping, so the pointer ends in the right place
@@ -609,6 +635,9 @@ class InputLane extends EventEmitter {
       case TYPE.EVENTS:
         for (const m of decodeEvents(p.body)) this.emit('event', m);
         break;
+      case TYPE.PAD: // an older peer never sends it; an older receiver drops it (unknown type)
+        if (p.body.length === 16) this.emit('pad', p.body.readUInt32LE(0), Buffer.from(p.body.subarray(4)));
+        break;
     }
   }
 
@@ -639,6 +668,8 @@ class InputLane extends EventEmitter {
     }
     this._natPending = null;
     if (this.native && this.natLane) { this.native = false; this.nat = null; this.natLane = 0; }
+    // …and its listeners on the helper, which outlives it (a lane per connection would pile them up).
+    if (this._natUnhook) { this._natUnhook(); this._natUnhook = null; this._natHooked = false; }
     meshLanes.delete(this);
     if (this.sock) try { this.sock.close(); } catch (_) { /* gone */ }
     this.sock = null;

@@ -156,4 +156,31 @@ assert.strictEqual(M.selectedKind([{ id: 'i', os: 'ios', connected: true, select
   assert.strictEqual(t[0].os, 'ios');
 }
 
+// an iPhone whose screen comes through a USB cable of the mesh: whichever tile stands for it opens it
+{
+  const cables = [{ id: 'i', name: 'iPhone' }];
+  const off = M.buildTiles({ peers: [{ id: 'i', name: 'iPhone', os: 'ios', state: 'offline' }, { id: 'i2', name: 'iPhone', os: 'ios', state: 'via', via: ['Ryzen9'] }], cables });
+  assert.strictEqual(off.length, 1, 'one tile');
+  assert.strictEqual(off[0].cable, 'i', 'the offline tile (it was connected here once) opens the cable screen');
+  const near = M.buildTiles({ phones: [{ id: 'ble', name: 'iPhone', os: 'ios' }], cables });
+  assert.strictEqual(near[0].cable, 'i', 'a nearby one by its name');
+  const none = M.buildTiles({ cables });
+  assert.deepStrictEqual([none.length, none[0].cable, none[0].state], [1, 'i', 'via'], 'none: a tile of its own');
+  const on = M.buildTiles({ peers: [{ id: 'i', name: 'iPhone', os: 'ios', state: 'connected', connected: true, selected: true }], cables });
+  assert.strictEqual(on[0].cable, undefined, 'connected here: it selects');
+}
+// fold: offline devices only when expanded; connected, via and the selected one always
+{
+  const tiles = [{ id: 'a', state: 'connected' }, { id: 'b', state: 'offline' }, { id: 'c', state: 'via' }, { id: 'd', state: 'offline', selected: true }];
+  const f = M.fold(tiles, false);
+  assert.deepStrictEqual(f.shown.map((x) => x.id), ['a', 'c', 'd']);
+  assert.strictEqual(f.hidden, 1);
+  assert.strictEqual(M.fold(tiles, true).shown.length, 4);
+  // nothing here: the three most recently connected
+  const off = ['p', 'q', 'r', 's', 'u'].map((id) => ({ id, state: 'offline' }));
+  const g = M.fold(off, false, { s: 50, q: 40, u: 30, p: 10 });
+  assert.deepStrictEqual(g.shown.map((x) => x.id), ['q', 's', 'u']);
+  assert.strictEqual(g.hidden, 2);
+}
+
 console.log('sidebar-model: all passed');

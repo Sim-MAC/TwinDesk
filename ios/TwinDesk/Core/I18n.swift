@@ -12,12 +12,13 @@ final class I18n: ObservableObject {
     // What General offers: code, the name in its own language, its flag.
     static let languages: [(code: String, name: String, flag: String)] = [
         ("en", "English", "🇬🇧"), ("zh-CN", "简体中文", "🇨🇳"), ("ru", "Русский", "🇷🇺"),
-        ("tr", "Türkçe", "🇹🇷"), ("pt-BR", "Português (Brasil)", "🇧🇷"),
+        ("tr", "Türkçe", "🇹🇷"), ("pt-BR", "Português (Brasil)", "🇧🇷"), ("de", "Deutsch", "🇩🇪"), ("es", "Español", "🇪🇸"), ("he", "עברית", "🇮🇱"),
     ]
     private static let key = "language"
 
     // RootView redraws everything with .id(lang) when it changes.
     @Published private(set) var lang = "en"
+    var isRtl: Bool { lang == "he" }
     // The saved choice; "" follows the iPhone's language.
     private(set) var choice = ""
     private var messages: [String: String] = [:]
@@ -47,6 +48,9 @@ final class I18n: ObservableObject {
         if first.hasPrefix("ru") { return "ru" }
         if first.hasPrefix("tr") { return "tr" }
         if first.hasPrefix("pt") { return "pt-BR" }
+        if first.hasPrefix("de") { return "de" }
+        if first.hasPrefix("es") { return "es" }
+        if first.hasPrefix("he") || first.hasPrefix("iw") { return "he" }
         return "en"
     }
 
@@ -71,12 +75,13 @@ final class I18n: ObservableObject {
 
     // For the web pages (the Remote, the screen viewer): their TD.tr, as on Android.
     var webScript: String {
-        lock.lock(); let m = messages; lock.unlock()
+        lock.lock(); let m = messages; let code = lang; lock.unlock()
         let json = (try? JSONSerialization.data(withJSONObject: m)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return """
         (() => {
           const m = \(json);
           window.TD = window.TD || {};
+          window.TD.lang = () => \(String(reflecting: code));
           window.TD.tr = (text, vars) => {
             let v = {}; try { v = JSON.parse(vars || '{}'); } catch (e) {}
             const s = m[text] || text.replace(/^[^|]*\\|/, '');

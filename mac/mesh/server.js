@@ -13,7 +13,8 @@
 //   'preauth' (ctx, msg)  — hello / pair.* before auth (hostpair.js handles them)
 //   'client'  (ctx)       — a client got `welcome`
 //   'message' (msg, ctx)  — any message from the authenticated client except ping/pong (peer.js routes)
-//   'closed'  (ctx)       — a socket closed (authed or not)
+//   'closed'  (ctx, unexpected) — a session/socket closed, with abnormal loss of a current session flagged
+//   'forget'  (deviceId)  — the pairing was forgotten, even if its socket is already gone
 //   'rtt'     (ctx)       — ctx.rttMs updated
 //   'transport' (ctx)     — the session moved to another socket (hello {resume}) or back (ctx.transport)
 //   'listening' / 'listenError' (err)
@@ -56,6 +57,7 @@ class Server extends EventEmitter {
     this.wss = new WebSocketServer({ server: this.https, maxPayload: P.MAX_PAYLOAD });
     // A phone's own screen (an iPhone's Share Screen, Android's Mirroring › Native): its upload here.
     this.https.on('request', (req, res) => {
+      if (require('../../shared/phone-relay.js').ScreenHost.active?.request(req, res)) return; // a phone of ours (an iPhone on our cable, an Android phone connected here), watched from there
       if (require('../../shared/nativescreen.js').NativeScreen.request(req, res)) return;
       if (this.fxRequest && this.fxRequest(req, res)) return; // fast files of a session (session.js)
       if (this.driveRequest && this.driveRequest(req, res)) return; // TwinDesk Drive, while it's on (shared/drive-host.js createMesh)
@@ -138,13 +140,21 @@ class Server extends EventEmitter {
     }
     this.sockets.add(ctx);
     ws.on('message', (data, isBinary) => this._onMessage(ws.ctx, data, isBinary, ws));
-    ws.on('close', () => this._onSocketClose(ws));
+    ws.on('close', (code, reason) => this._onSocketClose(ws, code, String(reason || '')));
     ws.on('error', (err) => console.error(`[server] socket ${ws.address}: ${err.message}`));
+    // Once open, ws destroys the socket on a TCP error without passing it on (the close says only
+    // 1006): its code (ECONNRESET, ETIMEDOUT, EPIPE…) is kept for the close's line (#327).
+    if (ws._socket) ws._socket.on('error', (err) => { ws.sockErr = err.code || err.message; });
   }
 
-  _onSocketClose(ws) {
+  _onSocketClose(ws, code, reason) {
     const ctx = ws.ctx;
     if (ws.detached) return;
+    if (ctx.authed) { // which path went, and how (1000/1001: closed on purpose there; 1006: the connection dropped)
+      const path = ws.transport === 'ble' ? 'Bluetooth' : ws.address;
+      const heard = ws.lastRx ? `, last heard ${((Date.now() - ws.lastRx) / 1000).toFixed(1)} s before` : '';
+      console.log(`[server] ${ctx.name}: ${ctx.alt === ws ? 'fallback' : 'session'} socket on ${path} closed (${code || '?'}${reason ? ` ${reason}` : ''}${ws.sockErr ? `, ${ws.sockErr}` : ''}) after ${Math.round((Date.now() - ctx.connectedAt) / 1000)} s${heard}`);
+    }
     if (ctx.alt === ws) {
       ctx.alt = null;
       return this.emit('transport', ctx);
@@ -159,9 +169,10 @@ class Server extends EventEmitter {
       return this.emit('transport', ctx);
     }
     this.sockets.delete(ctx);
-    if (ctx.authed && this.clients.get(ctx.deviceId) === ctx) this.clients.delete(ctx.deviceId);
+    const wasCurrent = ctx.authed && this.clients.get(ctx.deviceId) === ctx;
+    if (wasCurrent) this.clients.delete(ctx.deviceId);
     this.ilPool.drop(ctx); // its input lane (shared/inputlane.js)
-    this.emit('closed', ctx);
+    this.emit('closed', ctx, wasCurrent && code === 1006 && !ctx.expectedClose && !ctx.released && !this.closed);
   }
 
   // hello {resume}: the session's guest reached us another way (the network, once both are on one,
@@ -187,6 +198,7 @@ class Server extends EventEmitter {
   }
 
   _onMessage(ctx, data, isBinary, ws) {
+    if (ws?.detached) return;
     const now = this._now();
     ctx.lastRx = now;
     if (ws) ws.lastRx = now;
@@ -200,6 +212,7 @@ class Server extends EventEmitter {
     }
 
     if (!ctx.authed) {
+      if (this.asleep && msg.t === P.T.HELLO) return this.fail(ctx, P.E.ASLEEP, 'Asleep');
       if (msg.t === P.T.HELLO && typeof msg.resume === 'string') return this._resume(ctx, msg);
       if (msg.t === P.T.HELLO || msg.t.startsWith('pair.')) return this.emit('preauth', ctx, msg);
       return this.fail(ctx, P.E.BAD_MESSAGE, `"${msg.t}" is not allowed before welcome`);
@@ -299,6 +312,7 @@ class Server extends EventEmitter {
 
   // Send an error and close the socket(s) of that client.
   fail(ctx, code, message) {
+    ctx.expectedClose = true;
     this.send(ctx, { t: P.T.ERROR, code, message });
     if (ctx.alt) { // the whole session goes, not just this path of it
       const alt = ctx.alt;
@@ -314,13 +328,15 @@ class Server extends EventEmitter {
   authenticate(ctx, who, welcome) {
     // The files engine (fx2, shared/meshfx.js) starts on demand and its port goes in this welcome:
     // when it isn't listening yet the welcome waits for it, a few tens of ms, never long.
+    if (this.asleep) return this.fail(ctx, P.E.ASLEEP, 'Asleep');
+    const { deviceId, name, os } = who;
+    ctx.pendingId = deviceId;
     const wait = ctx.fxWanted && ctx.fx2Wanted && !ctx.fx2Waited && this.fx2Wait ? this.fx2Wait(1500) : null;
     if (wait) {
       ctx.fx2Waited = true;
-      const go = () => { if (!ctx.authed && this.sockets.has(ctx) && ctx.ws.readyState === ctx.ws.OPEN) this.authenticate(ctx, who, welcome); };
+      const go = () => { if (!ctx.released && !ctx.authed && this.sockets.has(ctx) && ctx.ws.readyState === ctx.ws.OPEN) this.authenticate(ctx, who, welcome); };
       return void wait.then(go, go);
     }
-    const { deviceId, name, os } = who;
     const old = this.clients.get(deviceId);
     if (old && old !== ctx) {
       this.clients.delete(deviceId);
@@ -379,12 +395,36 @@ class Server extends EventEmitter {
     this.endPhoneGrace();
   }
 
+  // Suspend closes the session and any welcome still waiting on fast files.
+  sleep(on) {
+    this.asleep = !!on;
+    if (!on) return [];
+    const guests = [...this.clients.keys()];
+    for (const ctx of this.sockets) {
+      const waiting = !ctx.authed && ctx.fx2Waited;
+      if (this.clients.get(ctx.deviceId) !== ctx && !waiting) continue;
+      const { ws, alt } = ctx;
+      ctx.released = true;
+      if (!ctx.expectedClose) this.fail(ctx, P.E.ASLEEP, 'Asleep');
+      // End the session even if the guest never answers the Close frame.
+      if (this.sockets.has(ctx)) this._onSocketClose(ws);
+      ws.detached = true;
+      setTimeout(() => {
+        ws.terminate();
+        if (alt) alt.terminate();
+      }, 1000).unref();
+    }
+    return guests;
+  }
+
   // Close every socket that belongs to a device id (used by Forget).
   closeDevice(deviceId, code, message) {
+    this.emit('forget', deviceId);
     for (const ctx of this.sockets) if (ctx.deviceId === deviceId) this.fail(ctx, code, message);
   }
 
   close() {
+    this.closed = true;
     clearInterval(this.tick);
     if (this.unquiet) this.unquiet();
     this.ilPool.close();

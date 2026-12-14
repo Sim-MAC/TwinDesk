@@ -54,18 +54,16 @@ function readJson(file, fallback) {
 
 // TwinDesk for Android with notification access (the "full" build). People download the standard
 // build (Play Protect blocks downloaded apps that read notifications); this one we install over it
-// through wireless debugging, which Play Protect doesn't check. In the app: vendor/ (build-app.sh
-// copies it there); from a checkout: the Android build's dist/.
-function fullApk() {
-  const vendor = path.join(__dirname, 'vendor', 'twindesk-android-full.apk');
-  if (fs.existsSync(vendor)) return vendor;
-  const dist = path.join(__dirname, '..', 'android', 'dist');
-  try {
-    const f = fs.readdirSync(dist).filter((n) => /-full\.apk$/.test(n)).sort().pop();
-    return f ? path.join(dist, f) : null;
-  } catch {
-    return null;
-  }
+// through wireless debugging, which Play Protect doesn't check. Downloaded from this version's
+// release when Install is pressed, checked and kept (shared/androidfull.js); a copy in vendor/ (an
+// older installer) or the checkout's android/dist comes first.
+function fullApk(onProgress) {
+  return require('../shared/androidfull.js').fullApk({
+    vendor: path.join(__dirname, 'vendor', 'twindesk-android-full.apk'),
+    dist: path.join(__dirname, '..', 'android', 'dist'),
+    ...require('../shared/androidfull.js').appContext(path.join(__dirname, '.')),
+    onProgress,
+  });
 }
 
 class PhoneBridge extends EventEmitter {
@@ -208,6 +206,7 @@ class PhoneBridge extends EventEmitter {
   // Drop the control session before stop(), which closes it at once: its closed handler
   // must not treat that as the phone's link dying and schedule another poll.
   _dropControl() {
+    this.views?.releaseAppPanel?.();
     const control = this.control;
     this.control = null;
     if (control && !control.closed) control.stop();
@@ -253,7 +252,7 @@ class PhoneBridge extends EventEmitter {
       mirror: this.mirrorVia, mirrorMode: this.mirrorMode, nativeMirror: this.nativeMirrorOk,
       soundVia: this.soundVia, soundMode: this.soundMode, need: this.need,
       control: !!(this.control && !this.control.closed), driving: !!this.kvm,
-      install: this.install, fullApk: !!fullApk(), appInstall: this.appInstall || null, // appInstall: Phone › Apps › Install Apps (shared/apkinstall.js)
+      install: this.install, fullApk: true, appInstall: this.appInstall || null, // appInstall: Phone › Apps › Install Apps (shared/apkinstall.js)
       windows: this.views ? this.views.list() : [],
       // the phone's sound without adb: asked for, playing, waiting for Start on the phone, or why not
       sound: { net: this.netSound.asked, on: this.netSound.on, waiting: this.netSound.waiting, error: this.netSound.error },
@@ -676,12 +675,19 @@ class PhoneBridge extends EventEmitter {
   // signature). The app restarts, so we grant notification access, open it and invite it back.
   async installFull() {
     const epoch = this._epoch;
-    const apk = fullApk();
     const c = this.server.current;
     if (!this.serial || !isPhone(c)) return this._install('failed', 'Set up wireless debugging first.', { key: 'Set up wireless debugging first.' });
-    if (!apk) return this._install('failed', 'This build of TwinDesk doesn’t carry the Android app.', { key: 'This build of TwinDesk doesn’t carry the Android app.' });
     const id = c.deviceId;
     const serial = this.serial;
+    this._install('installing', 'Downloading the Android app…');
+    let apk;
+    try {
+      apk = await fullApk((p) => { this.install = { state: 'installing', message: `Downloading the Android app… ${Math.round(p * 100)}%` }; this.emit('change'); });
+    } catch (e) {
+      console.warn('[phone] full APK:', e.message);
+      return this._install('failed', `Couldn’t install (${e.message})`, { key: 'Couldn’t install ({error})', vars: { error: e.message } });
+    }
+    if (this.serial !== serial) return this._install('failed', 'Set up wireless debugging first.', { key: 'Set up wireless debugging first.' }); // the phone went meanwhile
     this._install('installing', `Installing on ${c.name}…`);
     const r = await this.adb.run(['-s', serial, 'install', '-r', apk], { timeout: 180000 });
     if (!this._live(epoch) || this.serial !== serial) return;
@@ -881,7 +887,7 @@ class PhoneBridge extends EventEmitter {
     const d = this._display();
     if (!k || !d || !this.ctl) return;
     if (k.buttons) this.ctl.mouse(ACTION.MOVE, k.x, k.y, d.w, d.h, 0, k.buttons);
-    else this.ctl.mouse(ACTION.HOVER_MOVE, k.x, k.y, d.w, d.h, 0, 0);
+    else if ((this.getSettings().phone || {}).hover !== false) this.ctl.mouse(ACTION.HOVER_MOVE, k.x, k.y, d.w, d.h, 0, 0); // Phone › Hover (#330)
     this._pointer(true);
   }
 
@@ -977,10 +983,11 @@ class PhoneBridge extends EventEmitter {
       const ctl = this.ctl;
       if (down && chat.enter({
         on: (this.getSettings().phone || {}).enterSends !== false,
+        all: (this.getSettings().phone || {}).enterAll === true,
         pkg: views.activeApp,
         shift: this.keys.held.has('ShiftLeft') || this.keys.held.has('ShiftRight'),
         a11y: !!views.a11y,
-        phoneSend: () => this.server.sendToClient({ t: T.PHONE_SEND }),
+        phoneSend: (all) => this.server.sendToClient(all ? { t: T.PHONE_SEND, all: true } : { t: T.PHONE_SEND }),
         tap: (k) => this.ctl === ctl && ctl.tap(k),
         text: typeof ctl.text === 'function' ? (t) => ctl.text(t) : null,
       })) {
@@ -1015,7 +1022,7 @@ class PhoneBridge extends EventEmitter {
     const base = { video: true, control: true, maxFps: 60, videoBitRate: (ph.bitrateMbps || 8) * 1000000, direct: !!ph.direct, lowLatency: !!ph.lowLatency };
     if (kind === 'camera') return { ...base, audio: false, stayAwake: true, flex: false, ...extra };
     if (kind === 'screen') return { ...base, audio: !!ph.sound, maxSize: ph.maxSize || 0, stayAwake: true, ...extra };
-    return { ...base, audio: false, flex: true, ...extra };
+    return { ...base, audio: false, flex: true, stayAwake: true, ...extra }; // an app window: the screen timeout doesn't end its display (#247)
   }
 
   async listCameras() {

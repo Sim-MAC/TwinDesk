@@ -97,17 +97,12 @@ UI.tab({
 
     body.append(
       helperNote,
-      UI.card(I18n.t('Screen'), [modeRow, displayRow]),
-      UI.card(I18n.t('Virtual display'), [virtRow, sizeRow]),
-      UI.card(I18n.t('screen.picture'), [
-        UI.row(I18n.t('Resolution'), '', [streamSize]),
-        UI.row(I18n.t('Quality'), '', [quality]),
-        UI.row(I18n.t('Frame rate'), '', [frameRate]),
-        paceRow,
-        codecRow,
+      UI.groupedSections([
+        { id: 'screens', title: I18n.t('Screens'), cards: [UI.card(I18n.t('Screen'), [modeRow, displayRow]), UI.card(I18n.t('Virtual display'), [virtRow, sizeRow])] },
+        { id: 'quality', title: I18n.t('Quality'), cards: [UI.card(I18n.t('Quality'), [UI.row(I18n.t('Resolution'), '', [streamSize]), UI.row(I18n.t('Quality'), '', [quality]), UI.row(I18n.t('Frame rate'), '', [frameRate]), paceRow, codecRow], { cls: 'keep-on' })] },
+        { id: 'sound', title: I18n.t('Sound and control'), cards: [UI.card(I18n.t('Sound and control'), [remoteRow, soundRow, inputRow], { cls: 'keep-on' })] },
+        { id: 'stats', title: I18n.t('Statistics'), cards: [UI.card(I18n.t('Details'), Object.values(stats), { cls: 'keep-on' })] },
       ]),
-      UI.card(I18n.t('Sound and control'), [remoteRow, soundRow, inputRow], { cls: 'keep-on' }),
-      UI.card(I18n.t('Details'), Object.values(stats), { cls: 'keep-on' }),
     );
 
     return (s) => {
@@ -150,8 +145,8 @@ UI.tab({
       const p = UI.peer(s);
       statVals.status.textContent = !sh.on ? I18n.t('Off') : !c ? I18n.t('Waiting for {device}', { device: p.name }) : UI.fill(STATUS[st.status] || st.status);
       const shown = sh.displays.find((d) => d.id === sh.targetId);
-      statVals.display.textContent = shown ? `${shown.virtual ? I18n.t('TwinDesk virtual display') : UI.monitorLabel(shown.label)} · ${shown.pixelWidth} × ${shown.pixelHeight}` : '';
-      statVals.picture.textContent = live ? `${st.width} × ${st.height} · ${st.fps} fps` : '';
+      statVals.display.textContent = shown ? `${shown.virtual ? I18n.t('TwinDesk virtual display') : UI.monitorLabel(shown.label)}, ${shown.pixelWidth} × ${shown.pixelHeight}` : '';
+      statVals.picture.textContent = live ? `${st.width} × ${st.height}, ${st.fps} fps` : '';
       statVals.rate.textContent = live ? (st.targetMbps ? I18n.t('{mbps} Mbps of {targetMbps}', { mbps: st.mbps, targetMbps: st.targetMbps }) : `${st.mbps} Mbps`) : '';
       statVals.rtt.textContent = c && c.rttMs != null ? `${c.rttMs} ms` : '';
       statVals.codec.textContent = live && st.codec ? st.codec : '';

@@ -1,4 +1,4 @@
-# TwinDesk Drive
+# TwinDesk Drive and Shared folders
 
 One folder kept the same on every device that turns it on, like a cloud drive with no cloud. Each
 device keeps a full copy, so it works offline. When two devices meet in a session, they swap what
@@ -6,6 +6,24 @@ changed since they last met.
 
 It's in **File Sharing › TwinDesk Drive** on the Mac, Windows and Linux, in one-to-one mode and in
 Multi-device. The folder is `~/TwinDesk Drive` unless you choose another one.
+
+## Shared folders, each with its own devices
+
+A separate feature (File Sharing › Shared folders) on the same engine. Up to 10 folders (`settings.drive.folders`, rules in `shared/drive-folders.js`):
+`{id, name, path, devices}`, where `devices` is `'all'` or a list of device ids. `path` empty means
+`~/TwinDesk Folders/<name>`. The card and the "Share <folder> with…" sheet are `shared/folders-host.js`
+(state `folders`) and `shared/ui-drive.js`; the file manager's Share folder opens the sheet.
+
+- Computers: each folder is its own engine unit in `drive-host.js` `createMesh` (one-to-one runs the
+  same through `soloMesh`). A computer only links a folder the other side listed for it in
+  `drive.folders`; one it doesn't have yet shows as an offer with Add. Messages carry `f` (the
+  folder's id) and the HTTPS requests `&f=`; an older app never gets either.
+- Phones: `shared/foldershare.js` serves the folders shared with the phone (`forDevice`) as a top
+  level of folders by name, beside this computer's own folder while Phone Files shares it. The top
+  level can be listed only, nothing made, renamed or removed there. No phone change.
+- The engine runs while Drive is on or any shared folder exists; Drive's own folder only while Drive
+  is on. A folder for phones only doesn't load the engine.
+- Invitations from other computers can be declined (`settings.drive.declined`); the other side isn't told.
 
 ## Off means off
 
@@ -69,9 +87,9 @@ Messages (`shared/protocol.js`). An app without Drive ignores them:
 
 | Message | Direction | Body |
 |---|---|---|
-| `drive.hello` | either | `{v: 1, again?}`: Drive is on here. Each side answers once with its own. `again`: send everything once more. |
-| `drive.index` | either | `{entries, last}`: everything this side has, in parts of 1,000, once both said hello |
-| `drive.update` | either | `{entries}`: what changed here since |
+| `drive.hello` | either | `{v: 1, have?, again?}`: Drive is on here. Each side answers once with its own. `have` `{e, n}`: where this side last had all of the other's index. `again`: send the index once more (since `have`). |
+| `drive.index` | either | `{entries, last, upto?}`: once both said hello, in parts of 1,000: what changed since the other's `have`, or everything. `upto` `{e, n}` (last part): where this index is |
+| `drive.update` | either | `{entries, r?}`: what changed here since. `r` `{e, from, to}` (last part): those changes' numbers |
 | `drive.want` | host → guest | `{id, p, h}`: PUT this version of this file to me |
 | `drive.gone` | guest → host | `{id}`: I don't have that version any more |
 
@@ -87,9 +105,29 @@ Only the host serves:
 - The server only serves a path that's in the index, at the hash asked for, and only if that's what
   is on disk now.
 
+### When a session comes back
+
+Every change the other devices should hear of gets a number (`shared/drive.js` `cursor()`), within
+an epoch that starts again each time Drive starts. Each side keeps, per computer, the last place in
+that computer's index where it had everything: every part merged, every download done, and nothing
+the engine left for later (a file changed here meanwhile, or here but not scanned yet). Its hello
+says that place (`have`), and the other side sends only what changed after it, usually nothing. An
+update that follows straight on from that place moves it along. Anything that didn't come (a failed
+download, a session that ended halfway) leaves the place where it was, so the next hello asks for
+it again. Another epoch (that app restarted), or no `have` (an older TwinDesk): the whole index, as
+before. Without this a link that kept dropping sent every device's whole index every time it came
+back: 10,000 files are about 2.5 MB, to each computer.
+
+The parts of an index go 100 ms apart, not all at once, and stop when the session ends. A computer
+that came back 3 times within a minute waits until its link stayed up 15 s before Drive says hello
+again (`[drive] … came back 3 times within a minute` in the log).
+
+### Downloads
+
 Up to 4 files move at once. A download goes to `.twindesk/` inside the Drive folder, is checked
 against its hash, and is renamed into place only if the file there didn't change meanwhile. A
-failed download is tried again with the next index (a `drive.hello` with `again` after 30 s).
+failed download is tried again with the next index (a `drive.hello` with `again` after 30 s, which
+gets what changed since the last place this side had everything, the failed file included).
 
 Never over Bluetooth. A session on Bluetooth waits, and when it moves to Wi-Fi or a cable, the link
 kicks (`again`) and everything that waited goes.

@@ -7,7 +7,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Page: String, CaseIterable, Identifiable, Hashable {
-    case overview, connection, receive, share, remote, deck, clipboard, notifications, files, photos, messages, audio, camera, media, airplay, shortcuts, signing, general, about
+    case overview, connection, receive, share, remote, deck, clipboard, notifications, files, drop, activity, photos, messages, audio, camera, media, airplay, shortcuts, signing, unlock, general, about
     var id: String { rawValue }
 
     var title: String {
@@ -21,6 +21,8 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .clipboard: return tr("Clipboard")
         case .notifications: return tr("Notifications")
         case .files: return tr("File Sharing")
+        case .drop: return tr("Drop")
+        case .activity: return tr("Activity")
         case .photos: return tr("Photos")
         case .messages: return tr("Messages")
         case .audio: return tr("Audio")
@@ -29,6 +31,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .airplay: return tr("AirPlay & SMB")
         case .shortcuts: return tr("Shortcuts")
         case .signing: return tr("App refresh")
+        case .unlock: return tr("Unlock")
         case .general: return tr("General")
         case .about: return tr("About")
         }
@@ -45,6 +48,8 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .clipboard: return "doc.on.clipboard.fill"
         case .notifications: return "bell.fill"
         case .files: return "folder.fill"
+        case .drop: return "bubble.left.and.bubble.right.fill"
+        case .activity: return "list.bullet"
         case .photos: return "photo.fill.on.rectangle.fill"
         case .messages: return "message.fill"
         case .audio: return "speaker.wave.2.fill"
@@ -53,6 +58,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .airplay: return "airplayvideo"
         case .shortcuts: return "square.stack.3d.up.fill"
         case .signing: return "signature"
+        case .unlock: return "lock.open.fill"
         case .general: return "gearshape.fill"
         case .about: return "info"
         }
@@ -72,8 +78,11 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .camera: return Color(red: 0.69, green: 0.32, blue: 0.87)
         case .media: return Color(red: 0.98, green: 0.24, blue: 0.5)
         case .airplay: return Color(red: 1, green: 0.8, blue: 0.0)
+        case .drop: return Color(red: 1, green: 0.62, blue: 0.04)
+        case .activity: return Color(red: 0.75, green: 0.35, blue: 0.95)
         case .shortcuts: return Color(red: 0.37, green: 0.36, blue: 0.9)
         case .signing: return Color(red: 0.25, green: 0.52, blue: 0.56)
+        case .unlock: return TDColor.good
         case .general: return Color(white: 0.5)
         }
     }
@@ -84,9 +93,9 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     static let defaultGroups: [[Page]] = [
         [.overview, .connection],
         [.receive, .share, .remote, .deck],
-        [.clipboard, .notifications, .files, .photos, .messages],
+        [.clipboard, .notifications, .files, .drop, .activity, .photos, .messages],
         [.audio, .camera, .media],
-        [.airplay, .shortcuts, .signing],
+        [.airplay, .shortcuts, .signing, .unlock],
         [.general, .about],
     ]
 
@@ -134,6 +143,7 @@ final class AppUI: ObservableObject {
     @Published var tab: PhoneTab = .page(.overview) // iPhone: the tab bar's
     @Published var paths: [PhoneTab: [Page]] = [:] // iPhone: what's open over each tab
     @Published var cover: Cover?
+    var deckPage = ""                 // the Deck opened on this page (a Quick action to it), read once
     @Published var navVersion = 0     // Arrange saved: the tabs and sidebar again
     @Published var searching = false  // Search as a sheet (More's field, the iPad, ⌘K)
     @Published var arranging = false  // the Arrange sheet
@@ -143,6 +153,7 @@ final class AppUI: ObservableObject {
     // other, over the tab that's open, so Back returns to where it was opened from.
     func open(_ p: Page) {
         page = p
+        NewMark.see(p.rawValue)
         if Page.bottom.contains(p) { tab = .page(p); paths[tab] = [] }
         else if paths[tab]?.last != p { paths[tab, default: []].append(p) }
     }
@@ -436,6 +447,15 @@ private struct PairPrompts: ViewModifier {
                     PeerPairAsk(p: p).padding(24).environmentObject(core).modifier(CompatibleSheet(size: .medium))
                 }
             }
+            // A computer found this iPhone on its USB cable (Usb.swift): link the cable to this app?
+            .alert(core.usb.linkAsk.map { tr("{name} found this {device} on its USB cable", ["name": $0.name, "device": Device.word]) } ?? "",
+                   isPresented: Binding(get: { _ = core.tick; return core.usb.linkAsk != nil && core.pair == nil },
+                                        set: { if !$0, core.usb.linkAsk != nil { core.usb.answerLink(false) } })) {
+                Button(tr("Link")) { core.usb.answerLink(true) }
+                Button(tr("Not Now"), role: .cancel) { core.usb.answerLink(false) }
+            } message: {
+                Text(tr("Link it so every computer of your mesh knows it on its cable: its screen comes through the cable, faster than over Wi-Fi."))
+            }
             .alert(core.peer.asked.map { tr("{name} wants to connect", ["name": $0.name]) } ?? "",
                    isPresented: Binding(get: { _ = core.tick; return core.peer.asked != nil && core.peer.hostPairing == nil && core.pair == nil },
                                         set: { if !$0, core.peer.asked != nil { core.peer.answerAsk(false) } })) {
@@ -635,6 +655,7 @@ struct Sidebar: View {
         HStack(spacing: 12) {
             FeatureIcon(symbol: p.icon, color: p.color)
             Text(p.title).foregroundStyle(TDColor.text)
+            if NewMark.isNew(p.rawValue) { NewPill() }
             Spacer()
             if inUse(p) { LiveDot().transition(.scale.combined(with: .opacity)) }
         }
@@ -661,6 +682,7 @@ struct Sidebar: View {
         case .clipboard: return core.sync.get("clipboard", "in") || core.sync.get("clipboard", "out")
         case .notifications: return core.sync.get("notifs", "in")
         case .files: return core.files.batches.contains { !$0.finished }
+        case .drop: return core.drop.unread() > 0
         case .photos: return core.hub.mediaOn || core.hub.filesOn
         case .audio: return core.sound.playing
         case .camera: return core.camera.on
@@ -676,8 +698,11 @@ struct PageView: View {
     let page: Page
     var body: some View {
         let _ = core.tick
-        if core.peerMode && ![.connection, .signing, .general, .about].contains(page) { PeerPageView(page: page) }
-        else { pc }
+        Group {
+            if core.peerMode && ![.connection, .signing, .general, .about].contains(page) { PeerPageView(page: page) }
+            else { pc }
+        }
+        .onAppear { NewMark.see(page.rawValue) } // shown: its New pill goes
     }
 
     @ViewBuilder
@@ -692,6 +717,8 @@ struct PageView: View {
         case .clipboard: ClipboardView()
         case .notifications: NotificationsView()
         case .files: FilesView()
+        case .drop: DropView()
+        case .activity: ActivityView()
         case .photos: PhotosView()
         case .messages: PeerThreadsView() // only a phone's (the sidebar hides it otherwise)
         case .audio: AudioView()
@@ -700,6 +727,7 @@ struct PageView: View {
         case .airplay: AirPlayView()
         case .shortcuts: ShortcutsView()
         case .signing: SignerView()
+        case .unlock: UnlockView()
         case .general: SettingsView()
         case .about: AboutView()
         }
@@ -795,5 +823,27 @@ private struct OwnTabBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+// New (as the computers' shared/ui-new.js): a small pill on what this version adds, until it's
+// opened. Pages: gone once the page is shown; a feature: once it's seen (NewMark.see).
+enum NewMark {
+    private static let key = "new.seen"
+    private static let pages: Set<String> = ["activity", "camera", "general"] // this version's: Activity, Scan document, Modules
+    private static let features: Set<String> = ["photo-backup"]
+    private static var seen: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+    static func isNew(_ id: String) -> Bool { (pages.contains(id) || features.contains(id)) && !seen.contains(id) }
+    static func see(_ id: String) {
+        guard pages.contains(id) || features.contains(id), !seen.contains(id) else { return }
+        UserDefaults.standard.set(Array(seen.union([id])), forKey: key)
+    }
+}
+
+struct NewPill: View {
+    var body: some View {
+        Text(tr("New")).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(Capsule().fill(Color(red: 0.04, green: 0.52, blue: 1)))
     }
 }

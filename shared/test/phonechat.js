@@ -7,7 +7,7 @@ const chat = require('../phonechat.js');
 
 const run = (o) => {
   const did = [];
-  const r = chat.enter({ on: true, shift: false, a11y: false, phoneSend: () => did.push('send'), tap: (k) => did.push(k), text: (t) => did.push(JSON.stringify(t)), ...o });
+  const r = chat.enter({ on: true, shift: false, a11y: false, phoneSend: (all) => did.push(all ? 'send-all' : 'send'), tap: (k) => did.push(k), text: (t) => did.push(JSON.stringify(t)), ...o });
   return { r, did };
 };
 
@@ -21,6 +21,9 @@ const run = (o) => {
   // With Accessibility the phone clicks Send; never a Tab and Enter typed blind.
   assert.deepStrictEqual(run({ pkg: 'com.whatsapp', a11y: true }), { r: true, did: ['send'] });
   assert.deepStrictEqual(run({ pkg: 'org.telegram.messenger', a11y: true }), { r: true, did: ['send'] });
+  assert.deepStrictEqual(run({ pkg: 'com.facebook.orca', a11y: true }), { r: true, did: ['send'] }, 'Messenger (#331)');
+  // Messenger without it: no keyboard way to Send, Enter is left as the app takes it.
+  assert.deepStrictEqual(run({ pkg: 'com.facebook.orca' }), { r: false, did: [] });
   // Without it: WhatsApp and Telegram get their Enter (their own "Enter is send"), Instagram Tab, Enter.
   assert.deepStrictEqual(run({ pkg: 'com.whatsapp' }), { r: false, did: [] });
   const ig = run({ pkg: 'com.instagram.android' });
@@ -31,6 +34,13 @@ const run = (o) => {
   assert.deepStrictEqual(run({ pkg: 'com.whatsapp', shift: true, a11y: true }), { r: true, did: [JSON.stringify('\n')] });
   assert.deepStrictEqual(run({ pkg: 'com.whatsapp', shift: true, text: null }), { r: false, did: [] });
   assert.deepStrictEqual(run({ pkg: 'com.android.chrome', shift: true }), { r: false, did: [] });
+
+  // In every app (#359): only with the switch, the main setting and Accessibility; chat apps as before.
+  assert.deepStrictEqual(run({ pkg: 'com.google.android.youtube', all: true, a11y: true }), { r: true, did: ['send-all'] });
+  assert.deepStrictEqual(run({ pkg: 'com.google.android.youtube', all: true }), { r: false, did: [] }, 'no Accessibility: Enter');
+  assert.deepStrictEqual(run({ pkg: 'com.google.android.youtube', all: true, a11y: true, on: false }), { r: false, did: [] });
+  assert.deepStrictEqual(run({ pkg: 'com.google.android.youtube', all: true, a11y: true, shift: true }), { r: true, did: [JSON.stringify('\n')] });
+  assert.deepStrictEqual(run({ pkg: 'com.whatsapp', all: true, a11y: true }), { r: true, did: ['send'] });
 
   // Arrows swipe only with the setting on and no modifier held.
   const none = new Set();

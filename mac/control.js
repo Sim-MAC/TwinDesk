@@ -15,6 +15,7 @@ const ICONS = {
   cursor: 'M5 3l10 6-4.5 1.2L8.5 15z',
   keyboard: 'M2.5 6h15v8h-15z M5.5 9h1 M8.5 9h1 M11.5 9h1 M14.5 9h0 M6.5 11.5h7',
   clipboard: 'M6 4h8v13H6z M8 3h4v2.5H8z M8 9h4 M8 12h4',
+  activity: 'M3.5 5h13 M3.5 10h13 M3.5 15h8', // a short list: Activity
   files: 'M3 5h5l1.5 2H17v9H3z',
   mount: 'M3 12h14v4H3z M14 14h.5 M10 3v6 M7 6l3 3 3-3',
   terminal: 'M3 4h14v12H3z M6 8l2.5 2L6 12 M10 12h4',
@@ -38,6 +39,7 @@ const ICONS = {
   globe: 'M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15z M2.5 10h15 M10 2.5c-2.2 2.3-2.2 12.7 0 15 M10 2.5c2.2 2.3 2.2 12.7 0 15', // Sharing
   link: 'M8.5 11.5a3.2 3.2 0 0 0 4.5 0l2.5-2.5a3.2 3.2 0 0 0-4.5-4.5l-.8.8 M11.5 8.5a3.2 3.2 0 0 0-4.5 0L4.5 11a3.2 3.2 0 0 0 4.5 4.5l.8-.8', // two chain links: Connection
   multi: 'M2 5h9v6.5H2z M5 14h3 M6.5 11.5V14 M13 4h5v12h-5z M15 13.5h1', // a computer and a phone: Multi-device
+  debug: 'M7.2 6.5a2.8 2.8 0 0 1 5.6 0 M6.5 8h7v4.5a3.5 3.5 0 0 1-7 0z M10 8v8 M6.5 10.5H3.5 M13.5 10.5h3 M6.8 14l-2.3 1.6 M13.2 14l2.3 1.6 M7 7.2 5 5.5 M13 7.2l2-1.7', // a bug: Debug
   fullkvm: 'M1.5 8.5h11v8h-11z M4 11.3h1 M7 11.3h1 M10 11.3h0 M5 13.9h4 M14 5h4.5v4.5H14z M15.1 5V3.9a1.15 1.15 0 0 1 2.3 0V5', // a keyboard and a padlock: Full KVM (the lock screen, admin prompts)
 };
 
@@ -165,12 +167,13 @@ const UI = {
     row.setHint = (t) => {
       if (!literalHint && String(t || '').includes('{')) hintEl.dataset.peer = t;
       else delete hintEl.dataset.peer;
-      hintEl.textContent = literalHint ? t || '' : UI.fill(t || '');
+      const text = literalHint ? t || '' : UI.fill(t || '');
+      if (hintEl.textContent !== text) hintEl.textContent = text; // the same text: left alone (no repaint)
       hintEl.hidden = !t;
     };
     if (onClick) {
       row.classList.add('clickable');
-      row.onclick = (e) => { if (!e.target.closest('input,button,select')) onClick(); };
+      row.onclick = (e) => { if (!e.target.closest('input,button,select')) onClick(e); };
     }
     return row;
   },
@@ -217,14 +220,15 @@ const UI = {
     const same = os === 'mac';
     const phoneOs = os === 'android' || os === 'ios';
     const pad = os === 'ios' && !!(s && s.phone && s.phone.info && s.phone.info.platform === 'ipados');
-    const kind = os === 'linux' ? 'Linux' : same ? 'Mac' : os === 'ios' ? (pad ? 'iPad' : 'iPhone') : phoneOs ? I18n.t('Phone') : 'PC';
+    const tv = !!(UI.isTv && UI.isTv(s)); // TwinDesk TV: a phone for the protocol (shared/ui-kinds.js)
+    const kind = os === 'linux' ? 'Linux' : same ? 'Mac' : os === 'ios' ? (pad ? 'iPad' : 'iPhone') : tv ? 'TV' : phoneOs ? I18n.t('Phone') : 'PC';
     // Computers are called by their names everywhere — this one by its own name, the
     // other by its name (or "the other computer" before anything was paired).
     const me = (s && s.macName) || I18n.t('This Mac');
     name = name || I18n.t('the other computer');
     const Name = name.charAt(0).toUpperCase() + name.slice(1);
     return {
-      os, same, kind, me, name, Name, phone: phoneOs, iphone: os === 'ios',
+      os, same, kind, me, name, Name, phone: phoneOs, iphone: os === 'ios', tv, ico: tv ? 'tv' : os,
       there: name, here: me, meName: me, // older templates
       out: `${me} → ${name}`,
       in: `${name} → ${me}`,
@@ -280,6 +284,8 @@ const UI = {
   // The head is a route — device icon + real name, a line with an arrowhead, the
   // other device — so which way things go is clear without reading.
   dir(dir, rows, { role = '', soon = '' } = {}) {
+    const o3 = arguments[2] || {};
+    if (!soon && !role && !o3.route) return UI.dirSection(rows, { options: o3.options }); // one card of two sections (UI.pair); the Overview keeps its routes ({route: true})
     const node = (me) => {
       const ico = UI.el('span', { class: `os-ico ${me ? 'mac' : 'pc'}` });
       if (!me) ico.dataset.os = 'there';
@@ -301,11 +307,14 @@ const UI = {
   names(s) {
     const p = UI.peer(s);
     for (const e of document.querySelectorAll('[data-side]')) e.textContent = p[e.dataset.side];
-    for (const e of document.querySelectorAll('[data-os]')) e.className = `os-ico ${UI.osClass(p.os)}`;
+    for (const e of document.querySelectorAll('[data-os]')) e.className = `os-ico ${UI.osClass(p.ico || p.os)}`;
     for (const e of document.querySelectorAll('.route')) e.setAttribute('aria-label', I18n.t('From {from} to {to}', { from: e.firstChild.textContent, to: e.lastChild.textContent }));
+    const sp = UI.sidePeer ? UI.sidePeer(p) : p;
     for (const e of document.querySelectorAll('[data-peer]')) {
       if (e.closest('[data-literal]')) continue;
-      e.textContent = e.dataset.peer.replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m));
+      const q = UI.namedHere && UI.namedHere(e) ? p : sp; // this device, the other device; Connection keeps names
+      const filled = e.dataset.peer.replace(/\{(\w+)\}/g, (m, k) => (k in q ? q[k] : k === 'me' ? I18n.t('this computer') : m)); // nothing connected yet: no names
+      e.textContent = q === sp && UI.sideText ? UI.sideText(filled, sp) : filled;
     }
     return p;
   },
@@ -315,7 +324,7 @@ const UI = {
   isIphone: (s) => !!(s && s.client && s.client.os === 'ios'),
 
   // A small device glyph for lists: 'mac' | 'win' | 'linux' | 'android'.
-  osClass: (os) => (os === 'mac' ? 'mac' : os === 'android' || os === 'ios' ? 'phone' : 'pc'),
+  osClass: (os) => (os === 'mac' ? 'mac' : os === 'tv' ? 'tv' : os === 'android' || os === 'ios' ? 'phone' : 'pc'),
   // An app's icon in a grid: its own, else (none, or it doesn't load) TwinDesk's, light or dark as the appearance.
   appIcon(src) {
     const fallback = matchMedia('(prefers-color-scheme: dark)').matches ? 'assets/sidebar-icon@2x.png' : 'assets/sidebar-icon-light@2x.png';
@@ -324,11 +333,12 @@ const UI = {
     return img;
   },
   osIcon(os) {
-    return UI.el('span', { class: `os-ico ${UI.osClass(os)}`, attrs: { 'aria-label': os === 'mac' ? 'Mac' : os === 'linux' ? 'Linux' : os === 'ios' ? 'iPhone' : os === 'android' ? 'Phone' : 'PC' } });
+    return UI.el('span', { class: `os-ico ${UI.osClass(os)}`, attrs: { 'aria-label': os === 'mac' ? 'Mac' : os === 'linux' ? 'Linux' : os === 'ios' ? 'iPhone' : os === 'android' ? 'Phone' : os === 'tv' ? 'TV' : 'PC' } });
   },
 
   // Two equal direction cards side by side (stacked when narrow), always Mac → PC first.
   pair(m2w, w2m) {
+    if (m2w && m2w.classList.contains('dir-sec')) return UI.dirOne(m2w, w2m);
     return UI.el('div', { class: 'pair' }, [m2w, w2m]);
   },
 
@@ -336,7 +346,7 @@ const UI = {
     const fill = (value) => literal ? value || '' : UI.fill(value);
     const n = UI.el('div', { class: `note ${kind}`, text: fill(text) });
     if (literal) n.dataset.literal = '';
-    n.set = (t) => { n.textContent = fill(t || ''); n.hidden = !t; };
+    n.set = (t) => { const v = fill(t || ''); if (n.textContent !== v) n.textContent = v; n.hidden = !t; }; // the same text: left alone (no repaint)
     return n;
   },
 

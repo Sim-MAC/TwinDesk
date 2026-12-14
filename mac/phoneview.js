@@ -19,12 +19,15 @@ const P = require('../shared/protocol.js');
 const I18n = require('../shared/i18n.js');
 const { Session, ACTION, TYPE } = require('./scrcpy');
 const { NativeScreen } = require('../shared/nativescreen.js');
-const iosusb = require('./iosusb.js'); // an iPhone's screen over its cable
+let usbMod = null; // an iPhone's screen over its cable (iosusb.js), loaded when an iPhone's screen is opened
+const iosusb = () => usbMod || (usbMod = require('./iosusb.js'));
 const { uhidKey } = require('../shared/uhidkbd.js');
 const { KeyState, ANDROID } = require('./android-keys');
 const chat = require('../shared/phonechat.js');
 const { MirrorSave } = require('../shared/mirror-save.js');
 const { DockStub, addToDock } = require('./dockstub');
+const { AppPanel } = require('./app-panel.js');
+const { startApp } = require('../shared/appstart.js');
 
 const T = P.T;
 const NOTIFIED_MS = 60000; // how long a clicked notification waits for the unlock and wireless debugging
@@ -36,6 +39,7 @@ class PhoneViews extends EventEmitter {
   constructor({ bridge, phone, getSettings, server, fileSend }) {
     super();
     Object.assign(this, { bridge, phone, getSettings, server, fileSend });
+    this.appPanel = new AppPanel(bridge, server);
     this.views = new Map(); // id -> {id, kind, app, title, win, session, keys, size}
     this.stubs = new Map(); // package -> DockStub, while that app has a window here
     bridge.views = this;
@@ -54,6 +58,7 @@ class PhoneViews extends EventEmitter {
     server.on('closed', () => {
       this.activeApp = '';
       this.a11y = false;
+      if (!this.appPanel.owns(this.appPanel.current)) this.releaseAppPanel();
     });
     server.on(`t:${T.PHONE_AWAKE}`, (m) => this._awake(m));
     // The phone's own Show and Close (its Screen page): its screen in a window here (openScreen
@@ -71,7 +76,10 @@ class PhoneViews extends EventEmitter {
         for (const v of this.list()) this.close(v.id);
       } else this.openScreen();
     });
-    bridge.on('change', () => this._openNotified());
+    bridge.on('change', () => {
+      if (this.appPanel.current && !this.appPanel.owns(this.appPanel.current)) this.releaseAppPanel();
+      this._openNotified();
+    });
     server.on('closed', () => { this.notified = null; });
     // The side rail's Screenshot and Record (shared/mirror-rail.js): copied and saved here.
     this.saver = new MirrorSave({
@@ -86,6 +94,8 @@ class PhoneViews extends EventEmitter {
     });
     // Files dropped on a phone window go to the phone (its Downloads).
     ipcMain.on('phoneview:drop', (e, paths) => {
+      // Only this phone's windows: in Multi-device every phone has a PhoneViews listening here.
+      if (![...this.views.values()].some((x) => x.win && !x.win.isDestroyed() && x.win.webContents === e.sender)) return;
       if (!Array.isArray(paths) || !paths.length || !this.server.current) return;
       const b = this.fileSend.sendBatch(paths.filter((p) => typeof p === 'string' && p.startsWith('/')).slice(0, 1000), 'send');
       if (b) this.bridge.emit('popup', 'away', `Sending ${b.name} to ${this.server.current.name}`);
@@ -147,11 +157,36 @@ class PhoneViews extends EventEmitter {
   }
 
   list() {
-    return [...this.views.values()].filter((v) => v.kind !== 'sound' && v.kind !== 'netsound' && v.kind !== 'mic').map((v) => ({ id: v.id, kind: v.kind, app: v.app || null, title: v.title, facing: v.facing || null, torch: !!v.torch, quality: v.kind === 'camera' ? this.camMax || 1920 : undefined, screenOff: !!v.screenOff, native: !!v.native, shown: !!(v.win && !v.win.isDestroyed() && v.win.isVisible()), error: v.error || '' }));
+    return [...this.views.values()].filter((v) => v.kind !== 'sound' && v.kind !== 'netsound' && v.kind !== 'mic').map((v) => ({ id: v.id, kind: v.kind, app: v.app || null, title: v.title, facing: v.facing || null, torch: !!v.torch, quality: v.kind === 'camera' ? this.camMax || 1920 : undefined, screenOff: !!v.screenOff, native: !!v.native, usb: !!v.usb, shown: !!(v.win && !v.win.isDestroyed() && v.win.isVisible()), error: v.error || '' }));
   }
 
   get focused() {
-    return [...this.views.values()].some((v) => v.win && !v.win.isDestroyed() && v.win.isFocused());
+    // Only a window that shows the phone (its picture came, its session runs): one that waits or
+    // says why it closed has nothing to move in.
+    return [...this.views.values()].some((v) => this._live(v) && v.win.isFocused());
+  }
+
+  _live(v) {
+    return !!(v.win && !v.win.isDestroyed() && v.size && v.session && !v.session.closed);
+  }
+
+  // Multi-device: the pointer reached `side` of its screen; moving in a focused phone window never
+  // crosses, so that side is held only when such a window reaches it (the pointer can be in the
+  // window there). Anywhere else it crosses as always. Read from the windows, not the pointer: the
+  // helper has the pointer by then. No side: any focused one.
+  blocksEdge(side) {
+    if (!side) return this.focused;
+    return [...this.views.values()].some((v) => {
+      if (!this._live(v) || !v.win.isFocused()) return false;
+      const b = v.win.getBounds();
+      const d = screen.getDisplayMatching(b).bounds;
+      const near = 3;
+      if (side === 'left') return b.x <= d.x + near;
+      if (side === 'right') return b.x + b.width >= d.x + d.width - near;
+      if (side === 'top') return b.y <= d.y + near;
+      if (side === 'bottom') return b.y + b.height >= d.y + d.height - near;
+      return false;
+    });
   }
 
   openScreen() {
@@ -164,24 +199,61 @@ class PhoneViews extends EventEmitter {
     const w = Math.round(h * Math.min(d.w, d.h) / Math.max(d.w, d.h));
     const name = (this.server.current && this.server.current.name) || this._i18n().t('Phone');
     const titleKey = (this.server.current && this.server.current.name) ? '' : 'Phone';
-    // An iPhone: its cable when it's on one (macOS's own capture, nothing to tap), else its Share Screen.
+    // An iPhone: its cable when it's on one (iosusb.js: the picture, and input with iOS 27), else its Share Screen.
     if (this.server.current && this.server.current.os === 'ios') return void this.openIosScreen({ title: name, titleKey, width: w, height: h });
     // Mirroring › Native (or Automatic without wireless debugging): the phone shares it itself.
     const native = this.bridge.mirrorVia === 'native';
     this._open({ kind: 'screen', native, title: name, titleKey, width: w, height: h, opts: this.bridge.sessionOpts('screen') });
   }
 
+  // An iPhone whose USB cable is on a computer of the mesh (shared/ios-mesh.js cableFor), whichever
+  // computer its app is connected to: its screen through that cable. False: none.
+  openCable(phone, name) {
+    const c = this.cableFor ? this.cableFor(phone) : null;
+    if (!c) return false;
+    const open = [...this.views.values()].find((v) => (c.relay ? v.relay && v.relay.id === phone : v.usb === c.udid));
+    if (open) { open.win.show(); open.win.focus(); return true; }
+    const h = Math.min(860, screen.getPrimaryDisplay().workAreaSize.height - 80);
+    const w = Math.round(h * 9 / 19.5);
+    if (c.relay) return void this._open({ kind: 'screen', relay: { ...c.relay, name }, title: name || 'iPhone', titleKey: '', width: w, height: h, opts: {} }) || true;
+    if (this.onUsbScreen) this.onUsbScreen(c.udid);
+    this._open({ kind: 'screen', usb: c.udid, title: name || 'iPhone', titleKey: '', width: w, height: h, opts: { maxSize: 0, videoBitRate: 12000000, control: c.control } });
+    return true;
+  }
+
+  // The session of the open window of the iPhone on the cable `udid` (mesh/ios-attached.js drives
+  // through it rather than opening a second stream), or null.
+  usbSession(udid) {
+    const v = [...this.views.values()].find((x) => x.usb === udid && x.session && !x.session.closed);
+    return v ? v.session : null;
+  }
+
   // An iPhone's or iPad's screen: over USB when one is on the cable (any, paired or not: it needs no
   // app), else asked of the connected iPhone (its Share Screen, Meet-style).
+  // Multi-device (mesh/main.js cableFor): the app's iPhone through the USB cable it's linked to
+  // (shared/ios-links.js), this Mac's ({udid, control}) or another Mac's ({relay: {host, id}}), else
+  // its Share Screen; any other iPhone on our cable isn't shown.
   async openIosScreen(o = {}) {
-    if ([...this.views.values()].some((v) => v.kind === 'screen')) return this.openScreen();
-    const usb = await iosusb.list();
+    const cur = this.server.current;
+    const ios = cur && cur.os === 'ios';
+    const open = [...this.views.values()].find((v) => v.kind === 'screen' && (v.usb || v.relay || ios)); // not an Android phone's
+    if (open) return open.win.show(), open.win.focus();
+    if (this.cableFor) {
+      const c = ios ? this.cableFor(cur.deviceId) : null;
+      if (c && c.relay) return void this._open({ kind: 'screen', relay: { ...c.relay, name: cur.name }, title: o.title || cur.name, titleKey: o.titleKey || '', width: o.width || 397, height: o.height || 860, opts: {} });
+      if (!c && ios) return void this._open({ kind: 'screen', native: true, title: o.title || cur.name, titleKey: o.titleKey || '', width: o.width || 397, height: o.height || 860, opts: this.bridge.sessionOpts('screen') });
+      if (!c) return;
+      if (this.onUsbScreen) this.onUsbScreen(c.udid);
+      return void this._open({ kind: 'screen', usb: c.udid, title: o.title || (cur && cur.name) || 'iPhone', titleKey: '', width: o.width || 397, height: o.height || 860, opts: { maxSize: 0, videoBitRate: 12000000, control: c.control } });
+    }
+    const usb = await iosusb().list();
     const work = screen.getPrimaryDisplay().workAreaSize;
     const h = o.height || Math.min(860, work.height - 80);
     const pad = ((this.phone && this.phone.info) || {}).platform === 'ipados'; // an iPad: 3:4 until its picture says (the window takes its shape)
     const w = o.width || Math.round(h * (pad ? 3 / 4 : 9 / 19.5));
     const opts = { maxSize: 0, videoBitRate: 12000000 };
-    if (usb.length) return void this._open({ kind: 'screen', usb: usb[0].id, title: o.title || usb[0].name, titleKey: '', width: w, height: h, opts });
+    if (usb.length && this.onUsbScreen) this.onUsbScreen(usb[0].id); // the background input session gives way (one stream per device)
+    if (usb.length) return void this._open({ kind: 'screen', usb: usb[0].id, title: o.title || usb[0].name, titleKey: '', width: w, height: h, opts: { ...opts, control: usb[0].control } });
     if (this.server.current && this.server.current.os === 'ios') this._open({ kind: 'screen', native: true, title: o.title || this.server.current.name, titleKey: o.titleKey || '', width: w, height: h, opts: this.bridge.sessionOpts('screen') });
   }
 
@@ -279,9 +351,23 @@ class PhoneViews extends EventEmitter {
     return { on: !!v, facing: v ? v.facing : null, error: v ? v.error || '' : '', virtual: !!(this.vcam && this.vcam.ready) };
   }
 
+  _showApp(view) {
+    if (view.win.isMinimized()) view.win.restore();
+    view.win.show();
+    view.win.focus();
+  }
+
   openApp(pkg, name) {
     const open = [...this.views.values()].find((v) => v.kind === 'app' && v.app === pkg);
-    if (open) return open.win.show(), open.win.focus();
+    if (open) {
+      const dark = this.getSettings().phone?.keepPanelOff === true;
+      if (!open.session?.closed && open.keepPanelOff === dark && !(open.started && !open.session?.videoStarted)) {
+        this._showApp(open);
+        if (dark) this._resumeDarkApp(open);
+        return;
+      }
+      this.close(open.id);
+    }
     const w = 412;
     const h = 860;
     // At least 2 pixels per point (sharp at 100% scaling); the dpi keeps 1 dp = 1 point, so the
@@ -296,6 +382,7 @@ class PhoneViews extends EventEmitter {
   // the app once the phone is unlocked and wireless debugging is back (MIUI drops it while locked).
   openNotified(pkg, name) {
     if (!pkg || !this.server.current) return;
+    if (this.getSettings().phone?.keepPanelOff) return this.openApp(pkg, name);
     const n = { pkg, name, at: Date.now(), unlocked: false, answered: false };
     this.notified = n;
     this.server.sendToClient({ t: T.PHONE_WAKE });
@@ -346,6 +433,7 @@ class PhoneViews extends EventEmitter {
   }
 
   closeAll() {
+    this.releaseAppPanel();
     for (const v of [...this.views.values()]) this.close(v.id);
   }
 
@@ -358,8 +446,8 @@ class PhoneViews extends EventEmitter {
     return I18n.create(I18n.resolveLanguage(settings.ui && settings.ui.language, app.getLocale()));
   }
 
-  _open({ kind, app, title, titleKey = '', titleName = '', width, height, opts, hidden = false, sink = '', native = false, net = false, usb = '' }) {
-    if (!this.bridge.serial && kind !== 'netsound' && !net && !native && !usb) {
+  _open({ kind, app, title, titleKey = '', titleName = '', width, height, opts, hidden = false, sink = '', native = false, net = false, usb = '', relay = null }) {
+    if (!this.bridge.serial && kind !== 'netsound' && !net && !native && !usb && !relay) {
       // Through Bluetooth: the phone's hotspot first (main.js), then this window.
       if (kind !== 'mic' && this.onNoAdb && this.onNoAdb({ kind, app, title, titleKey, titleName, width, height, opts, hidden })) return;
       return this.bridge.emit('popup', 'home', 'Set up wireless debugging on the Phone page first');
@@ -370,7 +458,7 @@ class PhoneViews extends EventEmitter {
       titleBarStyle: 'hiddenInset', backgroundColor: '#000000',
       webPreferences: { preload: path.join(__dirname, 'preload-phoneview.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
     });
-    const v = { id, kind, app, title, win, sink, native, net, usb, session: null, keys: new KeyState(), size: null, ready: false, queue: [], screenOff: false, eaten: new Set() };
+    const v = { id, kind, app, title, win, sink, native, net, usb, relay, session: null, keys: new KeyState(), size: null, ready: false, queue: [], screenOff: false, eaten: new Set() };
     this._send(v, 'phoneview:opts', this._opts(v));
     this.views.set(id, v);
     if (kind === 'app') setImmediate(() => this._stubs());
@@ -379,7 +467,14 @@ class PhoneViews extends EventEmitter {
     win.webContents.once('did-finish-load', () => {
       v.ready = true;
       for (const [ch, m] of v.queue.splice(0)) win.webContents.send(ch, m);
+      if (kind === 'app') this._send(v, 'phoneview:opts', { minimized: win.isMinimized() });
     });
+    if (kind === 'app') {
+      const paintState = () => this._send(v, 'phoneview:opts', { minimized: win.isMinimized() });
+      win.on('minimize', paintState);
+      win.on('restore', paintState);
+      win.on('show', paintState);
+    }
     // A camera's window: closed, it only hides (the camera stops with Camera's switch).
     if (kind === 'camera') {
       win.on('close', (e) => {
@@ -392,6 +487,7 @@ class PhoneViews extends EventEmitter {
     }
     win.on('closed', () => {
       if (v.swipeTimer) clearInterval(v.swipeTimer);
+      if (this.appPanel.remove(v)) this._sendOpts();
       if (v.screenOff && v.session && !v.session.closed) {
         try { v.session.setDisplayPower(true); } catch {}
       }
@@ -403,6 +499,8 @@ class PhoneViews extends EventEmitter {
     });
     this.emit('change');
     if (kind !== 'netsound' && !net) this._start(v, opts).catch((e) => {
+      if (this.appPanel.remove(v)) this._sendOpts();
+      if (v.kind === 'app') v.session?.stop();
       console.log(`[phone] ${kind} window: ${e.message}`);
       this._send(v, 'phoneview:status', { error: e.message, errorKey: e.messageKey, errorVars: e.messageVars });
     });
@@ -416,8 +514,15 @@ class PhoneViews extends EventEmitter {
   }
 
   async _start(v, opts) {
-    const s = v.usb ? new iosusb.IosUsbScreen({ ...opts, id: v.usb }) : v.native ? new NativeScreen(this.server, opts) : new Session(this.bridge.adb, this.bridge.serial, opts);
-    const via = v.native || v.usb ? null : this.bridge.via;
+    const { adb, serial } = this.bridge;
+    const dark = v.kind === 'app' && !v.native && this.getSettings().phone?.keepPanelOff === true;
+    const appOwner = v.app && !v.native && !dark ? this.appPanel.capture() : null;
+    v.keepPanelOff = dark;
+    const s = v.relay ? this.makeRelay(v.relay) : v.usb ? new (iosusb().IosUsbScreen)({ ...opts, id: v.usb }) : v.native ? new NativeScreen(this.server, opts)
+      : new Session(adb, serial, dark ? { ...opts, powerOn: false, keepActive: true } : opts);
+    const current = () => this.views.get(v.id) === v && v.session === s && !v.ending && !s.closed
+      && this.bridge.serial === serial && !v.win.isDestroyed();
+    const via = v.native || v.usb || v.relay ? null : this.bridge.via;
     if (v.native && !v.usb) setImmediate(() => this.bridge._sound()); // its sound, when it plays it
     if (v.native) s.on('waiting', () => this._send(v, 'phoneview:status', { error: 'Tap Start on the phone to share its screen', errorKey: 'Tap Start on the phone to share its screen' }));
     v.session = s;
@@ -433,28 +538,106 @@ class PhoneViews extends EventEmitter {
     s.on('audio', (p) => !p.config && this._send(v, 'phoneview:audio', p.data));
     s.on('closed', (why, metadata) => {
       if (v.session !== s) return; // one a flip replaced
+      v.appFrame = null;
+      if (this.appPanel.remove(v)) this._sendOpts();
       this._send(v, 'phoneview:status', { closed: why, closedKey: metadata && metadata.messageKey, closedVars: metadata && metadata.messageVars });
       if (v.kind === 'camera' && why !== 'stopped') {
         v.error = why;
         this.emit('change');
       }
     });
+    const panel = dark ? this.appPanel.begin(v) : null;
+    v.panelLease = panel;
+    const live = () => current() && (!dark || this.appPanel.owns(panel));
+    const waitForUnlock = async () => {
+      const errorKey = 'Wake and unlock the phone to open this app.';
+      const waiting = () => this._showUnlock(v);
+      if (panel && await this.appPanel.waitUnlocked(panel, live, waiting)) return true;
+      if (current()) throw Object.assign(new Error(errorKey), { messageKey: errorKey });
+      return false;
+    };
+    if (dark && !await waitForUnlock()) return;
+    if (v.app && !live()) return;
+    if (appOwner && !this.appPanel.wake(appOwner)) { s.stop(); return; }
     await s.start();
-    // An app window on an asleep phone waited for a picture that never came (#247, #239): the phone
-    // wakes first (a phone that's awake ignores it), so its new display draws.
-    if (v.app && !v.native) s.tap(ANDROID.WAKEUP);
-    if (v.app) setTimeout(() => require('../shared/appstart.js').startApp(s, { adb: this.bridge.adb, serial: this.bridge.serial, maker: ((this.phone && this.phone.info) || {}).maker, app: v.app }), 300); // full screen on HyperOS (#265)
+    if (v.app && !live()) { s.stop(); return; }
+    v.started = true;
     this._send(v, 'phoneview:status', { ready: true, via });
+    if (!v.app) return;
+
+    // Give scrcpy time to announce the app display for the HyperOS full-screen launch.
+    if (!dark && !v.native && !appOwner) s.tap(ANDROID.WAKEUP);
+    const maker = this.phone?.info?.maker;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (!live() || (dark && !await waitForUnlock()) || !live()) return;
+    await startApp(s, { adb, serial, maker, app: v.app, live });
+    if (dark) await this._blankAfterAppFrame(v, s, panel, live);
+  }
+
+  _showUnlock(v) {
+    const errorKey = 'Wake and unlock the phone to open this app.';
+    this._send(v, 'phoneview:status', { error: errorKey, errorKey });
+  }
+
+  async _blankAfterAppFrame(v, s, panel, live) {
+    if (!live() || this.appPanel.off || !await this.appPanel.waitForApp(s, v.app, live) || !live()) return false;
+    v.appFrame = { panel, capture: s.scid };
+    this._send(v, 'phoneview:status', { appFrame: s.scid });
+    s.simple(TYPE.RESET_VIDEO);
+    return true;
+  }
+
+  async _resumeDarkApp(v) {
+    const { session: s, panelLease: panel } = v;
+    const live = () => this.views.get(v.id) === v && v.session === s && !v.ending && !s?.closed
+      && this.appPanel.owns(panel);
+    if (!live()) return;
+    this.appPanel.retry(panel);
+    // Before the first picture, the existing startup routine will notice the retry.
+    if (!s?.videoStarted || v.resuming) return;
+    v.appFrame = null;
+    v.resuming = true;
+    try {
+      if (!await this.appPanel.waitUnlocked(panel, live, () => this._showUnlock(v))) {
+        if (live()) this._showUnlock(v);
+        return;
+      }
+      if (!await this._blankAfterAppFrame(v, s, panel, live) && live()) s.simple(TYPE.RESET_VIDEO);
+    } catch (_) {
+      if (live()) this._showUnlock(v);
+    } finally {
+      v.resuming = false;
+    }
+  }
+
+  releaseAppPanel() {
+    if (this.appPanel?.release()) this._sendOpts();
   }
 
   // The window's switches as they are now (its buttons light up).
   _opts(v) {
     const ph = this.getSettings().phone || {};
-    return { enterSends: ph.enterSends !== false, autoRotate: ph.autoRotate !== false, arrowSwipe: ph.arrowSwipe === true, screenOff: !!v.screenOff, pinned: !!(v.win && !v.win.isDestroyed() && v.win.isAlwaysOnTop()) };
+    return { enterSends: ph.enterSends !== false, autoRotate: ph.autoRotate !== false, arrowSwipe: ph.arrowSwipe === true, screenOff: !!v.screenOff || (!v.native && (v.kind === 'app' || v.kind === 'screen') && this.appPanel?.off === true), pinned: !!(v.win && !v.win.isDestroyed() && v.win.isAlwaysOnTop()) };
   }
 
   // Return sends / Arrow keys swipe changed (here, or on the Phone page): every window shows it.
   applyOpts() {
+    if (!this.getSettings().phone?.keepPanelOff) this.appPanel?.release();
+    this._sendOpts();
+  }
+
+  panelPreferenceChanged() {
+    this.applyOpts();
+    if (this.getSettings().phone?.keepPanelOff !== true) return;
+    // A black window has no app session to preserve. Retry it with the newly enabled wake path.
+    for (const v of [...this.views.values()]) {
+      if (v.kind === 'app' && !v.keepPanelOff && (v.session?.closed || (v.started && !v.session?.videoStarted))) {
+        this.openApp(v.app, v.title);
+      }
+    }
+  }
+
+  _sendOpts() {
     for (const v of this.views.values()) if (v.kind !== 'sound' && v.kind !== 'netsound' && v.kind !== 'mic') this._send(v, 'phoneview:opts', this._opts(v));
   }
 
@@ -473,10 +656,11 @@ class PhoneViews extends EventEmitter {
     } else if (chat.isEnter(code)) {
       done = chat.enter({
         on: ph.enterSends !== false,
+        all: ph.enterAll === true,
         pkg: v.app || this.activeApp,
         shift: v.keys.held.has('ShiftLeft') || v.keys.held.has('ShiftRight'),
         a11y: this.a11y,
-        phoneSend: () => this.server.sendToClient({ t: T.PHONE_SEND }),
+        phoneSend: (all) => this.server.sendToClient(all ? { t: T.PHONE_SEND, all: true } : { t: T.PHONE_SEND }),
         tap: (k) => !s.closed && s.tap(k),
         text: (t) => s.text(t),
       });
@@ -504,11 +688,20 @@ class PhoneViews extends EventEmitter {
     const size = v.size;
     if (!s || s.closed) return;
     // A camera's picture isn't the phone's screen: touches and keys there would land on whatever the screen shows.
-    if (v.kind === 'camera' && (m.t === 'touch' || m.t === 'scroll' || m.t === 'key')) return;
+    if (v.kind === 'camera' && (m.t === 'touch' || m.t === 'scroll' || m.t === 'key' || m.t === 'text')) return;
     const num = (x) => (Number.isFinite(x) ? x : 0);
     switch (m.t) {
+      case 'appFrame': {
+        const frame = v.appFrame;
+        if (v.kind !== 'app' || v.ending || !frame || m.capture !== s.scid || frame.capture !== s.scid) break;
+        v.appFrame = null;
+        if (this.getSettings().phone?.keepPanelOff && ![...this.views.values()].some((window) => window.screenOff)
+            && this.appPanel.blank(frame.panel, v)) this._sendOpts();
+        break;
+      }
       case 'touch': // a finger (pointer ≥ 0) or the mouse (-1) at video coordinates
         if (!size) return;
+        if (m.action === ACTION.HOVER_MOVE && (this.getSettings().phone || {}).hover === false) return; // Phone › Hover off (#330)
         s.touch(m.action | 0, Math.max(-3, Math.min(9, m.pointer | 0)), num(m.x), num(m.y), size.width, size.height,
           m.action === ACTION.UP ? 0 : 1, m.actionButton | 0, m.buttons | 0);
         break;
@@ -518,7 +711,12 @@ class PhoneViews extends EventEmitter {
         break;
       case 'key': {
         if (typeof m.code !== 'string') return;
-        const swap = P.keySwapNeeded(P.OS.MAC, P.OS.ANDROID) && this.getSettings().keys.swapCtrlCmd !== false;
+        if (typeof s.keyCode === 'function') { // an iPhone on the cable: a HID keyboard, its own layout (iosusb.js); a phone through another computer (phone-relay.js)
+          const swapR = s.os === 'android' && P.keySwapNeeded(P.OS.MAC, P.OS.ANDROID) && this.getSettings().keys?.swapCtrlCmd !== false;
+          s.keyCode(swapR ? P.mapKeyFromOtherPlatform(m.code) : m.code, !!m.down);
+          break;
+        }
+        const swap = P.keySwapNeeded(P.OS.MAC, P.OS.ANDROID) && this.getSettings().keys?.swapCtrlCmd !== false;
         let code = swap ? P.mapKeyFromOtherPlatform(m.code) : m.code;
         if (this._special(v, code, !!m.down)) break;
         const uhid = (this.getSettings().phone || {}).uhid === true;
@@ -533,6 +731,13 @@ class PhoneViews extends EventEmitter {
         if (e) s.key(m.down ? ACTION.DOWN : ACTION.UP, e.keycode, e.meta, m.repeat ? 1 : 0);
         break;
       }
+      case 'text': // what this computer's IME composed (phoneview-renderer.js, #447)
+        if (typeof m.text !== 'string' || !m.text || m.text.length > 1000) return;
+        // scrcpy types only what Android's virtual keyboard map has (Latin letters and their accents);
+        // Hangul, Han characters, kana go through the phone's clipboard and a paste, as Ctrl+V does.
+        if (/^[\x20-\x7e -ɏ]*$/.test(m.text) || typeof s.setClipboard !== 'function') { if (typeof s.text === 'function') s.text(m.text); }
+        else s.setClipboard(m.text, true);
+        break;
       case 'nav': {
         const k = { back: ANDROID.BACK, home: ANDROID.HOME, recents: ANDROID.APP_SWITCH, power: ANDROID.POWER, volumeUp: ANDROID.VOLUME_UP, volumeDown: ANDROID.VOLUME_DOWN }[m.key];
         if (m.key === 'back') { s.backOrScreenOn(ACTION.DOWN); s.backOrScreenOn(ACTION.UP); } else if (k) s.tap(k);
@@ -540,6 +745,10 @@ class PhoneViews extends EventEmitter {
         if (m.key === 'rotate') s.simple(TYPE.ROTATE);
         // The phone's own screen off, its picture still here (scrcpy's display power).
         if (m.key === 'screenPower' && (v.kind === 'screen' || v.kind === 'app') && !v.native) { // an app window too: its app runs with the phone dark (#247)
+          if (![...this.views.values()].some((window) => window.screenOff) && this.appPanel?.toggle()) {
+            this._sendOpts();
+            break;
+          }
           v.screenOff = !v.screenOff;
           s.setDisplayPower(!v.screenOff);
           this._send(v, 'phoneview:opts', { screenOff: v.screenOff });
@@ -704,7 +913,7 @@ class PhoneViews extends EventEmitter {
     }
   }
 
-  // Phone page › an app › Add to Dock (and ~/Applications/MacShare Apps, for Launchpad and Spotlight).
+  // Phone page › an app › Add to Dock (kept in ~/Applications/MacShare Apps, for Launchpad and Spotlight).
   async pin(pkg, name) {
     const info = this._info(pkg, name);
     const ok = await addToDock(info);
