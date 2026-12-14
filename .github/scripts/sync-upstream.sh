@@ -24,16 +24,18 @@ PRUNE=(android android-tv ios-control linux linux-helper nix tools
        windows windows-helper .mcp.json)
 
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$UPSTREAM_URL"
-git fetch --quiet upstream "refs/tags/$TAG:refs/tags/$TAG"
+# Fetch into a private ref, not refs/tags/$TAG: the workflow tags the
+# merge commit with that same version name for the fork's own release.
+git fetch --quiet --no-tags upstream "refs/tags/$TAG:refs/upstream/$TAG"
 
-if git merge-base --is-ancestor "$TAG" HEAD; then
+if git merge-base --is-ancestor "refs/upstream/$TAG" HEAD; then
   echo "$TAG is already merged into HEAD; nothing to do."
   exit 2
 fi
 
 # A conflicting merge exits non-zero; the resolution below decides whether
 # the conflicts are the mechanical kind. A clean merge is fine too.
-git merge --no-commit --no-ff "$TAG" || true
+git merge --no-commit --no-ff "refs/upstream/$TAG" || true
 
 # Deleted in the fork, modified upstream: the deletion wins.
 # (Not --diff-filter=DU: that is "deleted OR unmerged" and would also
