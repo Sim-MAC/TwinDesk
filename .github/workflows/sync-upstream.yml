@@ -1,0 +1,167 @@
+name: Sync upstream
+
+# Follow upstream TwinDesk releases automatically: merge the new tag into
+# this iOS 15 / TrollStore fork (see .github/scripts/sync-upstream.sh for
+# how the mechanical conflicts are resolved), then build and publish the
+# IPA exactly like a manual release, so the app's own update check sees it.
+#
+# If a merge needs a human (a real conflict, or upstream using AppIntents
+# again) or the iOS 15 build breaks, nothing is pushed or released and an
+# issue is opened instead.
+#
+# Note: pushes made with GITHUB_TOKEN do not trigger other workflows, so
+# the build/release happens in this workflow rather than via build-ios.yml.
+
+on:
+  schedule:
+    - cron: '17 3 * * *' # daily 03:17 UTC (12:17 JST)
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to sync (empty = latest upstream release)
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      tag: ${{ steps.sync.outputs.tag }}
+      release_tag: ${{ steps.sync.outputs.release_tag }}
+      sha: ${{ steps.sync.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge upstream release
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh api repos/InukaAsith/TwinDesk/releases/latest --jq .tag_name)
+          fi
+          echo "Upstream tag: $TAG"
+          # Release under the upstream version number unless this fork
+          # already used that tag for its own release.
+          RELEASE_TAG="$TAG"
+          if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            RELEASE_TAG="$TAG-ios15"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set +e
+          bash .github/scripts/sync-upstream.sh "$TAG"
+          rc=$?
+          set -e
+          if [ "$rc" = 2 ]; then
+            # Already merged. Still build if a previous run merged but
+            # failed before publishing the release, so re-running recovers.
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1 ||
+              { git tag "$RELEASE_TAG"; git push origin "refs/tags/$RELEASE_TAG"; }
+            {
+              echo "changed=true"
+              echo "tag=$TAG"
+              echo "release_tag=$RELEASE_TAG"
+              echo "sha=$(git rev-parse HEAD)"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$rc" != 0 ]; then
+            echo "Sync of $TAG needs a human; see the log above." >&2
+            exit 1
+          fi
+          git tag "$RELEASE_TAG"
+          git push origin main "refs/tags/$RELEASE_TAG"
+          {
+            echo "changed=true"
+            echo "tag=$TAG"
+            echo "release_tag=$RELEASE_TAG"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open an issue when the sync needs a human
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="Upstream sync needs attention"
+          if [ -z "$(gh issue list --search "$TITLE in:title" --state open --json number --jq '.[].number')" ]; then
+            gh issue create --title "$TITLE" --body \
+              "The scheduled upstream sync failed: either a merge conflict that is not mechanical, or upstream uses AppIntents again. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.sha }}
+
+      - name: Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "Using $X"
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+
+      - name: XcodeGen
+        run: brew install xcodegen xcbeautify
+
+      # Deployment target 15.0 makes this build the iOS 15 gate: unguarded
+      # iOS 16+ APIs fail here, before anything is released.
+      - name: Build
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          VERSION: ${{ needs.sync.outputs.release_tag }}
+        run: bash ios/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwinDesk-iOS
+          path: ios/dist/TwinDesk.ipa
+          if-no-files-found: error
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.sync.outputs.release_tag }}
+          UPSTREAM_TAG: ${{ needs.sync.outputs.tag }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --draft --title "$RELEASE_TAG" \
+              --notes "iOS 15 / TrollStore build of upstream TwinDesk $UPSTREAM_TAG. Upstream release: https://github.com/InukaAsith/TwinDesk/releases/tag/$UPSTREAM_TAG"
+          fi
+          gh release upload "$RELEASE_TAG" ios/dist/TwinDesk.ipa --clobber
+          gh release edit "$RELEASE_TAG" --draft=false
+          echo "Published $RELEASE_TAG with TwinDesk.ipa"
+
+      - name: Open an issue when the iOS 15 build breaks
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="Upstream sync needs attention"
+          if [ -z "$(gh issue list --search "$TITLE in:title" --state open --json number --jq '.[].number')" ]; then
+            gh issue create --title "$TITLE" --body \
+              "Upstream ${{ needs.sync.outputs.tag }} merged, but the iOS 15 build/release failed (possibly a new iOS 16+ API used without a fallback). Nothing was released. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
