@@ -3,7 +3,6 @@
 // picker sends to everyone or to one device; the gear shows the devices (Block) and Clear All. Holding a
 // message shows its actions: Copy, Share (Save to Files there), Delete for me, Delete for everyone (its sender's).
 import SwiftUI
-import PhotosUI
 import UniformTypeIdentifiers
 
 struct DropView: View {
@@ -11,7 +10,7 @@ struct DropView: View {
     @State private var text = ""
     @State private var to = "*"
     @State private var picking = false
-    @State private var photos: [PhotosPickerItem] = []
+    @State private var pickingPhotos = false
     @State private var settings = false
     @FocusState private var typing: Bool
 
@@ -24,8 +23,8 @@ struct DropView: View {
         .background(Backdrop())
         .navigationTitle(tr("Drop"))
         .toolbar {
-            if drop.on {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if drop.on {
                     Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Devices"))
                 }
             }
@@ -68,7 +67,7 @@ struct DropView: View {
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .frame(maxWidth: 900).frame(maxWidth: .infinity)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .modifier(ScrollDismissesKeyboardCompat())
                 .onAppear { if let l = items.last { proxy.scrollTo(l.id, anchor: .bottom) } }
                 .onChange(of: items.last?.id) { id in if let id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } } }
             }
@@ -107,13 +106,12 @@ struct DropView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 Menu {
                     Button { picking = true } label: { Label(tr("Attach files"), systemImage: "doc") }
-                    PhotosPicker(selection: $photos, maxSelectionCount: 10, matching: .any(of: [.images, .videos])) { Label(tr("Photos"), systemImage: "photo") }
+                    Button { pickingPhotos = true } label: { Label(tr("Photos"), systemImage: "photo") }
                 } label: {
                     Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).frame(width: 36, height: 36)
                 }
                 .accessibilityLabel(tr("Attach files"))
-                TextField(tr("Message"), text: $text, axis: .vertical)
-                    .lineLimit(1...6).focused($typing)
+                messageField
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(TDColor.card))
                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(TDColor.line))
@@ -133,23 +131,45 @@ struct DropView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in
             if case .success(let urls) = r { core.drop.postFiles(to: to, urls: urls) }
         }
-        .onChange(of: photos) { list in
-            guard !list.isEmpty else { return }
-            photos = []
-            let dest = to
-            Task {
-                var out: [(String, Data?, Bool)] = []
-                for (i, p) in list.enumerated() {
-                    var ext = p.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                    // Not read (still in iCloud and not downloaded, say): said so (#448), not left out without a word.
-                    guard var d = try? await p.loadTransferable(type: Data.self) else { out.append(("Photo \(i + 1).\(ext)", nil, false)); continue }
-                    // An iPhone's photos are HEIC, and a 48 MP one is often over 5 MB: a JPEG every computer shows, made to fit.
-                    let plain = ["jpg", "jpeg", "png", "gif"].contains(ext.lowercased())
-                    if !plain || d.count > Drop.maxFile, let j = Drop.jpeg(d) { d = j; ext = "jpg" }
-                    out.append(("Photo \(i + 1).\(ext)", d.count > Drop.maxFile ? nil : d, d.count > Drop.maxFile))
-                }
-                core.drop.post(to: dest, files: out)
-            }
+        .sheet(isPresented: $pickingPhotos) {
+            PhotoPicker { urls in postPhotos(urls) }
+        }
+    }
+
+    // The growing message field (axis: is iOS 16; a plain field before that).
+    @ViewBuilder private var messageField: some View {
+        if #available(iOS 16.0, *) {
+            TextField(tr("Message"), text: $text, axis: .vertical)
+                .lineLimit(1...6).focused($typing)
+        } else {
+            TextField(tr("Message"), text: $text)
+                .focused($typing)
+        }
+    }
+
+    // Photos from PHPicker (iOS 14+; PhotosPicker is iOS 16), with the same
+    // HEIC-to-JPEG fitting upstream does for PhotosPickerItem data.
+    private func postPhotos(_ urls: [URL]) {
+        let dest = to
+        var out: [(String, Data?, Bool)] = []
+        for (i, u) in urls.prefix(10).enumerated() {
+            var ext = u.pathExtension.isEmpty ? "jpg" : u.pathExtension
+            guard var d = try? Data(contentsOf: u) else { out.append(("Photo \(i + 1).\(ext)", nil, false)); continue }
+            let plain = ["jpg", "jpeg", "png", "gif"].contains(ext.lowercased())
+            if !plain || d.count > Drop.maxFile, let j = Drop.jpeg(d) { d = j; ext = "jpg" }
+            out.append(("Photo \(i + 1).\(ext)", d.count > Drop.maxFile ? nil : d, d.count > Drop.maxFile))
+        }
+        if !out.isEmpty { core.drop.post(to: dest, files: out) }
+    }
+}
+
+private struct ScrollDismissesKeyboardCompat: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.scrollDismissesKeyboard(.interactively)
+        } else {
+            content
         }
     }
 }
@@ -157,6 +177,7 @@ struct DropView: View {
 private struct DropBubble: View {
     @EnvironmentObject var core: Core
     let item: Drop.Item
+    @State private var share: [Any]?
 
     private var mine: Bool { item.from == core.store.deviceId }
     private var whenText: String {
@@ -195,6 +216,9 @@ private struct DropBubble: View {
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(mine ? TDColor.accent : TDColor.card))
                 .foregroundStyle(mine ? Color.white : TDColor.text)
                 .contextMenu { actions }
+                .sheet(isPresented: Binding(get: { share != nil }, set: { if !$0 { share = nil } })) {
+                    if let share { ShareSheet(items: share) }
+                }
                 Text(whenText).font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 6)
             }
             if !mine { Spacer(minLength: 50) }
@@ -206,9 +230,9 @@ private struct DropBubble: View {
             Button { UIPasteboard.general.string = item.text; core.drop.setNote(tr("Copied")) } label: { Label(tr("Copy"), systemImage: "doc.on.doc") }
         }
         if let u = core.drop.fileURL(item), item.file != nil {
-            ShareLink(item: u) { Label(tr("Share"), systemImage: "square.and.arrow.up") }
+            Button { share = [u] } label: { Label(tr("Share"), systemImage: "square.and.arrow.up") }
         } else if !item.text.isEmpty {
-            ShareLink(item: item.text) { Label(tr("Share"), systemImage: "square.and.arrow.up") }
+            Button { share = [item.text] } label: { Label(tr("Share"), systemImage: "square.and.arrow.up") }
         }
         Button(role: .destructive) { core.drop.del(item.id, everyone: false) } label: { Label(tr("Delete for me"), systemImage: "trash") }
         if mine {
@@ -271,4 +295,14 @@ private struct DropSettings: View {
             Button(blocked ? tr("Unblock") : tr("Block")) { core.drop.block(id, !blocked, name: name) }.buttonStyle(.borderless)
         }
     }
+}
+
+
+// ShareLink is iOS 16; the activity sheet it wraps is not.
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
