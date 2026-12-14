@@ -48,14 +48,12 @@ for d in "${PRUNE[@]}"; do
   git rm -rqf --ignore-unmatch -- "$d" 2>/dev/null || true
   rm -rf -- "$d"
 done
-# Workflows for the pruned platforms come back as new files; drop them,
-# keeping only the ones this fork runs.
-for f in .github/workflows/*.yml; do
-  case "$(basename "$f")" in
-    build-ios.yml|build-mac.yml|test.yml|sync-upstream.yml) ;;
-    *) git rm -qf --ignore-unmatch -- "$f"; rm -f -- "$f" ;;
-  esac
-done
+# Keep this fork's workflows exactly as they are. The Actions
+# GITHUB_TOKEN has no `workflows` permission, so a merge commit that
+# creates or updates any .github/workflows file is rejected on push;
+# upstream workflow changes are therefore not taken.
+git rm -rqf --ignore-unmatch -- .github/workflows
+git checkout HEAD -- .github/workflows
 
 # Both-modified conflicts with a known resolution.
 while IFS= read -r f; do
