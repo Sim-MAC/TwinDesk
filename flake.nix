@@ -47,7 +47,7 @@
         rec {
           twindesk = pkgs.stdenv.mkDerivation rec {
             pname = "twindesk";
-            version = "3.3.4";
+            version = "3.3.5";
 
             src = self;
 
@@ -215,6 +215,7 @@ Type=Application
 StartupWMClass=twindesk
 Categories=Utility;
 Keywords=KVM;mouse;keyboard;clipboard;screen;share;
+MimeType=x-scheme-handler/sms;x-scheme-handler/tel;
 EOF
 
               # Electron wrapper
