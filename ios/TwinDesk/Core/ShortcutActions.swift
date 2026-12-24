@@ -39,10 +39,12 @@ enum ShortcutActions {
             return done("Saving to Files › TwinDesk.")
 
         case .sendFiles:
-            guard await ready(core) else { return fail("Not connected to a computer.") }
+            // No computer, but a phone in session: it gets them.
+            let toPhone = !core.connected && core.peer.connected
+            if !toPhone { guard await ready(core) else { return fail("Not connected.") } }
             let urls = copyFiles(files)
-            guard !urls.isEmpty, core.files.send(urls) else { return fail("Nothing to send.") }
-            let name = core.link.host?.name ?? tr("the computer")
+            guard !urls.isEmpty, toPhone ? core.peer.sendFiles(urls) : core.files.send(urls) else { return fail("Nothing to send.") }
+            let name = toPhone ? core.peer.peerName : core.link.host?.name ?? tr("the computer")
             let itemLabel = urls.count == 1 ? urls[0].lastPathComponent : trCount(urls.count, "file")
             return done(tr("Sending {items} to {name}.", ["items": itemLabel, "name": name]))
 

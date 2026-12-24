@@ -150,6 +150,27 @@ struct TapLocationCompat: ViewModifier {
     }
 }
 
+// ViewThatFits is iOS 16; before that the second (narrow) candidate is
+// used, which is the layout that always fits.
+struct CompatibleViewThatFits<First: View, Second: View>: View {
+    let first: First
+    let second: Second
+
+    init(@ViewBuilder first: () -> First, @ViewBuilder second: () -> Second) {
+        self.first = first()
+        self.second = second()
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            ViewThatFits(in: .horizontal) { first; second }
+        } else {
+            second
+        }
+    }
+}
+
 struct MultilineTextInput: View {
     let title: String
     @Binding var text: String
