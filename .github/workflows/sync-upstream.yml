@@ -104,7 +104,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TITLE="Upstream sync needs attention"
-          if [ -z "$(gh issue list --search "$TITLE in:title" --state open --json number --jq '.[].number')" ]; then
+          # REST, not `gh issue list --search`: GraphQL search is not
+          # accessible to the Actions token ("Resource not accessible
+          # by integration"), which silently ate the failure notice.
+          OPEN=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$TITLE\" and (.pull_request | not))] | length")
+          if [ "$OPEN" = "0" ]; then
             gh issue create --title "$TITLE" --body \
               "The scheduled upstream sync failed: either a merge conflict that is not mechanical, or upstream uses AppIntents again. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
@@ -162,7 +166,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TITLE="Upstream sync needs attention"
-          if [ -z "$(gh issue list --search "$TITLE in:title" --state open --json number --jq '.[].number')" ]; then
+          # REST, not `gh issue list --search`: GraphQL search is not
+          # accessible to the Actions token ("Resource not accessible
+          # by integration"), which silently ate the failure notice.
+          OPEN=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$TITLE\" and (.pull_request | not))] | length")
+          if [ "$OPEN" = "0" ]; then
             gh issue create --title "$TITLE" --body \
               "Upstream ${{ needs.sync.outputs.tag }} merged, but the iOS 15 build/release failed (possibly a new iOS 16+ API used without a fallback). Nothing was released. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
