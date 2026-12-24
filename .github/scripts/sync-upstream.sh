@@ -19,6 +19,23 @@
 set -euo pipefail
 
 TAG="${1:?usage: sync-upstream.sh <upstream-tag>}"
+
+# Open (or find) the "needs attention" issue over the REST API. The
+# workflow's own notification step searches with `gh issue list
+# --search`, whose GraphQL search the Actions token cannot use
+# ("Resource not accessible by integration"), so the issue is opened
+# here instead; the workflow step then finds it already open. Never
+# fails the sync: notification is best-effort.
+open_attention_issue() {
+  [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] || return 0
+  local title="Upstream sync needs attention" existing
+  existing=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+    --jq "[.[] | select(.title == \"$title\" and (.pull_request | not))] | length" 2>/dev/null) || return 0
+  [ "$existing" = "0" ] || return 0
+  gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" \
+    -f body="The scheduled upstream sync of $TAG needs a human: a merge conflict that is not mechanical, new AppIntents use, or an iOS 15 fallback that no longer applies. Log: ${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:-}" \
+    >/dev/null 2>&1 || true
+}
 UPSTREAM_URL="https://github.com/InukaAsith/TwinDesk.git"
 PRUNE=(android android-tv ios-control linux linux-helper nix tools
        windows windows-helper .mcp.json)
@@ -58,7 +75,10 @@ git checkout HEAD -- .github/workflows
 # Both-modified conflicts with a known resolution.
 while IFS= read -r f; do
   case "$f" in
-    README.md)
+    README.md|ios/TwinDesk/Core/Intents.swift)
+      # Intents.swift is the fork's SiriKit port; upstream's AppIntents
+      # version is never taken (new behaviour is ported by
+      # ios15-patches.py into ShortcutActions.swift).
       git checkout --ours -- "$f" && git add -- "$f" ;;
     ios/TwinDesk/Lang/*.json)
       python3 - "$f" <<'PY'
@@ -79,10 +99,20 @@ PY
   esac
 done < <(git status --porcelain | awk '$1 == "UU" {print $2}')
 
+# Known content conflicts and iOS 16+ APIs in newly merged code get
+# their iOS 15 fallbacks from ios15-patches.py (exact-string edits; a
+# pattern that no longer matches stops the sync for a human).
+if ! python3 .github/scripts/ios15-patches.py; then
+  echo "iOS 15 fallbacks no longer apply cleanly to $TAG." >&2
+  open_attention_issue
+  exit 1
+fi
+
 # Anything still conflicted needs a human; do not commit a guess.
 if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
   echo "Unresolvable conflicts merging $TAG:" >&2
   git diff --name-only --diff-filter=U >&2
+  open_attention_issue
   exit 1
 fi
 
@@ -99,6 +129,7 @@ PY
 if grep -rq "import AppIntents" ios --include='*.swift'; then
   echo "Upstream $TAG uses AppIntents again; it needs a SiriKit port first:" >&2
   grep -rl "import AppIntents" ios --include='*.swift' >&2
+  open_attention_issue
   exit 1
 fi
 
