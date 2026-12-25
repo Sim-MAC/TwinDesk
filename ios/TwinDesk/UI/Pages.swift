@@ -761,10 +761,10 @@ struct AboutView: View {
     @State private var copied = false
 
     private static let portfolio = URL(string: "https://inukaasith.vercel.app")!
-    private static let github = URL(string: "https://github.com/Sim-MAC/TwinDesk")!
-    private static let releases = URL(string: "https://github.com/Sim-MAC/TwinDesk/releases")!
-    private static let issues = URL(string: "https://github.com/Sim-MAC/TwinDesk/issues")!
-    private static let licence = URL(string: "https://github.com/Sim-MAC/TwinDesk/blob/main/LICENSE")!
+    private static let github = URL(string: "https://github.com/mshimamura/TwinDesk")!
+    private static let releases = URL(string: "https://github.com/mshimamura/TwinDesk/releases")!
+    private static let issues = URL(string: "https://github.com/mshimamura/TwinDesk/issues")!
+    private static let licence = URL(string: "https://github.com/mshimamura/TwinDesk/blob/main/LICENSE")!
 
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
     private var build: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "" }
@@ -783,7 +783,7 @@ struct AboutView: View {
                     DenseRow(symbol: "person.crop.circle", title: "Inuka Asith", hint: tr("Designed and built TwinDesk · inukaasith.vercel.app"), divider: false) {
                         Button(tr("Portfolio")) { openURL(Self.portfolio) }.secondaryButton()
                     }
-                    DenseRow(symbol: "chevron.left.forwardslash.chevron.right", title: tr("Source code"), hint: "github.com/Sim-MAC/TwinDesk") {
+                    DenseRow(symbol: "chevron.left.forwardslash.chevron.right", title: tr("Source code"), hint: "github.com/mshimamura/TwinDesk") {
                         Button("GitHub") { openURL(Self.github) }.secondaryButton()
                     }
                     DenseRow(symbol: "arrow.down.circle", title: tr("All releases"), hint: tr("TwinDesk for macOS, Windows and Linux")) {

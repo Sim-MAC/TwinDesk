@@ -9,7 +9,7 @@ final class Updates {
     unowned let core: Core
     init(_ core: Core) { self.core = core }
 
-    private static let repo = "Sim-MAC/TwinDesk"
+    private static let repo = "mshimamura/TwinDesk"
     private static let api = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
     static let releases = URL(string: "https://github.com/\(repo)/releases")!
     private static let every: TimeInterval = 6 * 60 * 60

@@ -4,7 +4,7 @@ TwinDesk is an open-source companion app for iPhone and iPad. This fork is maint
 
 ## Install
 
-Install `TwinDesk.ipa` from the latest [GitHub Release](https://github.com/Sim-MAC/TwinDesk/releases) with TrollStore. The IPA is unsigned and keeps the `com.twindesk.ios` bundle identifier so TrollStore can update an existing installation in place.
+Install `TwinDesk.ipa` from the latest [GitHub Release](https://github.com/mshimamura/TwinDesk/releases) with TrollStore. The IPA is unsigned and keeps the `com.twindesk.ios` bundle identifier so TrollStore can update an existing installation in place.
 
 The app checks the latest GitHub Release while it is open. When a newer IPA is available, tap **Download Update**. With TrollStore's URL scheme enabled, TwinDesk hands the release IPA URL to TrollStore for download and installation. If TrollStore is unavailable, the button opens the IPA download in Safari.
 
