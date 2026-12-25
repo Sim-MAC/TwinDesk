@@ -48,6 +48,12 @@ jobs:
         id: sync
         env:
           GH_TOKEN: ${{ github.token }}
+          # Pin every gh call to this fork. The sync script adds an
+          # "upstream" remote, and gh otherwise resolves the default
+          # repo to that upstream remote -- which made the recovery
+          # check below see upstream's release and conclude this fork
+          # had already published (run #20: build skipped, no release).
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
@@ -56,12 +62,13 @@ jobs:
             TAG=$(gh api repos/InukaAsith/TwinDesk/releases/latest --jq .tag_name)
           fi
           echo "Upstream tag: $TAG"
-          # Release under the upstream version number unless this fork
-          # already used that tag for its own release.
-          RELEASE_TAG="$TAG"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            RELEASE_TAG="$TAG-ios15"
-          fi
+          # A draft left by a failed release step does not count as
+          # published; re-running must still build and publish it.
+          release_published() {
+            local draft
+            draft=$(gh release view "$1" --json isDraft --jq .isDraft 2>/dev/null) || return 1
+            [ "$draft" = "false" ]
+          }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           set +e
@@ -70,10 +77,19 @@ jobs:
           set -e
           if [ "$rc" = 2 ]; then
             # Already merged. Still build if a previous run merged but
-            # failed before publishing the release, so re-running recovers.
-            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            # failed before publishing the release, so re-running
+            # recovers. Either release name counts as published, so a
+            # version released as "$TAG" is not built again as
+            # "$TAG-ios15" on the next run.
+            if release_published "$TAG" || release_published "$TAG-ios15"; then
               echo "changed=false" >> "$GITHUB_OUTPUT"
               exit 0
+            fi
+            # Reuse a leftover draft's tag if there is one.
+            RELEASE_TAG="$TAG"
+            if ! gh release view "$TAG" >/dev/null 2>&1 &&
+               gh release view "$TAG-ios15" >/dev/null 2>&1; then
+              RELEASE_TAG="$TAG-ios15"
             fi
             git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1 ||
               { git tag "$RELEASE_TAG"; git push origin "refs/tags/$RELEASE_TAG"; }
@@ -87,6 +103,12 @@ jobs:
           elif [ "$rc" != 0 ]; then
             echo "Sync of $TAG needs a human; see the log above." >&2
             exit 1
+          fi
+          # Release under the upstream version number unless this fork
+          # already used that tag for its own release.
+          RELEASE_TAG="$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_TAG="$TAG-ios15"
           fi
           git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1 ||
             git tag "$RELEASE_TAG"
@@ -135,6 +157,7 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.sync.outputs.release_tag }}
           UPSTREAM_TAG: ${{ needs.sync.outputs.tag }}
         run: |
@@ -162,6 +185,9 @@ jobs:
       - name: Open an issue when the sync or build needs attention
         env:
           GH_TOKEN: ${{ github.token }}
+          # No checkout in this job, so gh has no git remote to infer
+          # the repo from; pin it explicitly.
+          GH_REPO: ${{ github.repository }}
           SYNC_RESULT: ${{ needs.sync.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           UPSTREAM_TAG: ${{ needs.sync.outputs.tag }}
