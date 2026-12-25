@@ -98,20 +98,6 @@ jobs:
             echo "sha=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Open an issue when the sync needs a human
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TITLE="Upstream sync needs attention"
-          # REST, not `gh issue list --search`: GraphQL search is not
-          # accessible to the Actions token ("Resource not accessible
-          # by integration"), which silently ate the failure notice.
-          OPEN=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$TITLE\" and (.pull_request | not))] | length")
-          if [ "$OPEN" = "0" ]; then
-            gh issue create --title "$TITLE" --body \
-              "The scheduled upstream sync failed: either a merge conflict that is not mechanical, or upstream uses AppIntents again. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          fi
 
   build:
     needs: sync
@@ -160,10 +146,25 @@ jobs:
           gh release edit "$RELEASE_TAG" --draft=false
           echo "Published $RELEASE_TAG with TwinDesk.ipa"
 
-      - name: Open an issue when the iOS 15 build breaks
-        if: failure()
+  # Separate job so the notice still fires when the build job never gets
+  # a runner (run #19: build cancelled with zero steps executed, so an
+  # in-job `if: failure()` step never ran and no issue was opened).
+  notify:
+    needs: [sync, build]
+    if: >-
+      always() &&
+      (needs.sync.result == 'failure' ||
+       needs.build.result == 'failure' ||
+       (needs.build.result == 'cancelled' &&
+        needs.sync.outputs.changed == 'true'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open an issue when the sync or build needs attention
         env:
           GH_TOKEN: ${{ github.token }}
+          SYNC_RESULT: ${{ needs.sync.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          UPSTREAM_TAG: ${{ needs.sync.outputs.tag }}
         run: |
           TITLE="Upstream sync needs attention"
           # REST, not `gh issue list --search`: GraphQL search is not
@@ -172,5 +173,5 @@ jobs:
           OPEN=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$TITLE\" and (.pull_request | not))] | length")
           if [ "$OPEN" = "0" ]; then
             gh issue create --title "$TITLE" --body \
-              "Upstream ${{ needs.sync.outputs.tag }} merged, but the iOS 15 build/release failed (possibly a new iOS 16+ API used without a fallback). Nothing was released. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              "Upstream sync run needs attention (sync: $SYNC_RESULT, build: $BUILD_RESULT, upstream tag: ${UPSTREAM_TAG:-unknown}). Nothing was released by this run. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
