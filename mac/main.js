@@ -113,6 +113,7 @@ const { BleAndroid } = require('./ble-android.js');
 const { wifiQuiet } = require('../shared/blepolicy.js');
 const { NetLink } = require('../shared/netlink.js');
 const { aboutInfo } = require('../shared/about.js');
+const UniversalControl = require('../shared/universalcontrol.js');
 
 let win = null;
 let tray = null;
@@ -143,6 +144,7 @@ const state = {
   pairing: null,
   paired: [],
   permissions: { screen: 'unknown', accessibility: false, inputMonitoring: null },
+  universalControl: null, // macOS's own pointer sharing (shared/universalcontrol.js): true: allowed, false: off, null: can't tell
   helper: { running: false },
   sharing: null,
   streamInput: true,
@@ -478,6 +480,16 @@ function displayMode() {
   return t.primary && !settings.virtual.enabled ? 'mirror' : 'custom';
 }
 
+// Read as the window comes to the front (back from System Settings), only while another Mac is connected.
+function refreshUniversalControl() {
+  if (!(peer && peer.current && peer.current.os === P.OS.MAC)) return;
+  UniversalControl.read((on) => {
+    if (state.universalControl === on) return;
+    state.universalControl = on;
+    pushState();
+  });
+}
+
 function refreshPermissions() {
   state.permissions.screen = systemPreferences.getMediaAccessStatus('screen');
   state.permissions.accessibility = systemPreferences.isTrustedAccessibilityClient(false);
@@ -567,13 +579,14 @@ function createWindow() {
   win.webContents.on('console-message', (e) => {
     if (e.level === 'warning' || e.level === 'error') console.log(`[window] ${e.level}: ${e.message}`);
   });
-  win.loadFile(path.join(__dirname, 'control.html'), { query: { language: i18n.locale, look: Look.style(settings.ui.style), off: Mods.offQuery({ off: modulesAtStart }), ...(plugins && plugins.query()) } });
+  win.loadFile(path.join(__dirname, 'control.html'), { query: { language: i18n.locale, look: Look.style(settings.ui.style), backdrop: Look.backdrop(settings.ui.backdrop), off: Mods.offQuery({ off: modulesAtStart }), ...(plugins && plugins.query()) } });
   win.once('ready-to-show', showWindow);
   // In the Dock and ⌘-Tab only while the window is open; menu bar only otherwise.
   const w = win;
   w.on('show', dockIcon);
   w.on('hide', dockIcon);
   w.on('focus', refreshPermissions);
+  w.on('focus', refreshUniversalControl);
   w.on('closed', () => {
     if (win === w) win = null;
     dockIcon();
@@ -756,6 +769,7 @@ app.whenReady().then(() => {
     pushState();
   });
   server.on('client', (ctx) => {
+    refreshUniversalControl();
     console.log(`[server] ${ctx.name} connected from ${ctx.address}`);
   });
   server.on('closed', (ctx) => {
@@ -781,7 +795,7 @@ app.whenReady().then(() => {
     resolve: (hostId) => { const d = discovery.get(hostId); return d && !d.ble ? d : null; }, // a Mac host: on the network only
   });
   link.on('change', pushState);
-  link.on('welcome', () => { proximityLock.cancel(); pairing.clearReturn(); });
+  link.on('welcome', () => { proximityLock.cancel(); pairing.clearReturn(); refreshUniversalControl(); });
   link.on('request', showWindow);
   // Take over on a Mac we're a guest of: back to it, taking the session over (a device connected
   // to us goes first, as Take over here does).
@@ -1481,6 +1495,7 @@ app.whenReady().then(() => {
   if (startHidden) startHidden = false;
   else createWindow();
   refreshPermissions();
+  refreshUniversalControl();
   if (process.env.MACSHARE_DEV_TEST) require('./dev/m2m')({ role: process.env.MACSHARE_DEV_TEST, svc, actions, link, pairing, peer });
   readDefaultIf();
   // Addresses change when the network does. With the window open: every 5 s as always (it shows
@@ -1696,6 +1711,7 @@ function loadHub() {
     shareSheet: (paths) => new (require('electron').ShareMenu)({ filePaths: paths }).popup(win && !win.isDestroyed() ? { browserWindow: win } : {}), // Photos › Share
     choose: () => dialog.showOpenDialog(win && !win.isDestroyed() ? win : undefined, { properties: ['openFile', 'openDirectory', 'multiSelections'] })
       .then((r) => (r.canceled ? [] : r.filePaths)),
+    callSound: { adb: svc && svc.phone.bridge.adb, serial: () => { const b = svc && svc.phone.bridge; return (b && b.state === 'ready' && b.serial) || null; }, askMic: () => (systemPreferences.getMediaAccessStatus('microphone') === 'granted' ? Promise.resolve(true) : systemPreferences.askForMediaAccess('microphone')) }, // a call's sound over the connection (shared/callsound.js)
     tether: { adb: svc && svc.phone.bridge.adb, cableSerial: (id) => svc && svc.wired && svc.wired.cableSerial(id) }, // Internet over USB (shared/tether.js)
     phoneNet: { sysProxy: null, stateFile: path.join(app.getPath('userData'), 'phonenet-proxy.json') }, // the phone's internet here (shared/phonenet.js, #361)
     // Photo backup (Photos › settings, off): loaded only while it's on (shared/photo-backup.js).

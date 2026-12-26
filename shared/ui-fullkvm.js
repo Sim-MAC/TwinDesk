@@ -171,11 +171,11 @@
       let asked = 0;
       const m = unlockModel(() => show());
 
-      const seg = UI.segmented([
-        { value: 'off', label: t('Off') },
-        { value: 'simple', label: t('Signed in') },
-        { value: 'system', label: t('Always') },
-      ], (mode) => choose(mode));
+      const seg = UI.pictures([
+        { value: 'off', pic: 'off', label: t('Off') },
+        { value: 'simple', pic: 'reach-simple', label: t('Signed in') },
+        { value: 'system', pic: 'reach-system', label: t('Always') },
+      ], (mode) => choose(mode), t('Where the mouse and keyboard reach'));
       if (!api) for (const b of seg.el.querySelectorAll('button')) b.disabled = true;
       const modeRow = UI.row(t('Where the mouse and keyboard reach'), '', [seg]);
       const statusRow = UI.row(t('Service'), '', []);
@@ -318,10 +318,10 @@
       const onRow = UI.row(t('Phone unlock'), t('Unlock this computer with the phone’s fingerprint or Face ID'), [onSw]);
       // Windows: TwinDesk's tile the default sign-in option (it asks the phone at once), or one picked from
       // Sign-in options (then it asks). Linux: the lock screen asks the phone at once, or waits for its Unlock.
-      const how = win ? UI.segmented([
-        { value: 'default', label: t('Default sign-in option') },
-        { value: 'menu', label: t('In Sign-in options') },
-      ], (v) => m.call(api && api.unlockAsk && (() => api.unlockAsk(v === 'default')))) : null;
+      const how = win ? UI.pictures([
+        { value: 'default', pic: 'unlock-default', label: t('Default sign-in option') },
+        { value: 'menu', pic: 'unlock-menu', label: t('In Sign-in options') },
+      ], (v) => m.call(api && api.unlockAsk && (() => api.unlockAsk(v === 'default'))), t('On the lock screen')) : null;
       const askSw = win ? null : UI.switch((on) => m.call(api && api.unlockAsk && (() => api.unlockAsk(on))), { label: t('Ask the phone when the lock screen opens') });
       const askRow = win
         ? UI.row(t('On the lock screen'), '', [how])
@@ -345,8 +345,9 @@
       devCard.hidden = true;
       uNote.hidden = true;
 
+      const art = window.FeatureArt && FeatureArt.picture ? FeatureArt.picture('unlock', { color: PHONE_COLOR }) : UI.el('div'); // while it's off
       watchOffer(page);
-      body.append(...(api ? [] : [onlyCard(t('Phone unlock'))]), needCard, mainCard, devCard, uNote);
+      body.append(...(api ? [] : [onlyCard(t('Phone unlock'))]), needCard, mainCard, devCard, uNote, art);
       uNote.set(win
         ? t('The lock screen and the login screen wait for the phone, and your password still works. Windows signs in with your password, so the service keeps it where only the system can read it. If you change your password, add the phone again.')
         : t('The lock screen unlocks from the phone, and the login screen asks the phone first; your password still works. Signed in this way, the keyring stays locked until you type your password.'));
@@ -360,6 +361,7 @@
         mainCard.hidden = !svcOn;
         const on = svcOn && !!u && !!u.enabled && !!u.allowPhones;
         devCard.hidden = !on;
+        art.hidden = on;
         uNote.hidden = !on;
         askRow.hidden = !on;
         if (!svcOn || !u) return;

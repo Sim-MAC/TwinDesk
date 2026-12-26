@@ -70,6 +70,8 @@ lacks, so it shows only that it's older.
 |---|---|---|---|
 | `battery`, `charging` | `dev.state` (a computer's) | A laptop's battery, shown on its page on the other computer (read with the rest of the state, so only while that page may be looked at) | no battery shown |
 | `asks: 1` | `dev.state` | This computer asks for the other side's controls (`ask: true`) while its window is on screen, at once and every minute. The other side then reads its own volume, Bluetooth and Do not disturb only while asked in the last 2½ minutes, not every minute of the session (`shared/devctl.js`) | the other side reads them every minute, as before |
+| `qs.vols: {ring, notification, alarm}` | `dev.state` (a phone's) | Its other volumes, 0 to 1, set with `dev.do {do: 'volume', stream: 'ring' \| 'notification' \| 'alarm', level}` | the sliders aren't shown, and nothing is sent (an older phone would change its media volume) |
+| `qs.autobright` | `dev.state` (a phone's) | Auto-brightness, switched with `dev.do {do: 'qs', id: 'autobright', on}` | no tile for it |
 | `perf: 1` | `dev.state` (a computer's) | It answers `perf.ask` with one `perf` (how busy it is), for the phone's PC performance widget ([widgets.md](widgets.md), `shared/perf.js`). Not part of the Deck | the phone never asks; the widget says to update the computer |
 
 ## Features that say hello on their own
@@ -169,6 +171,7 @@ General › Network for TwinDesk (`net.iface`, the order of this computer's own 
 | `net.need` | `why: 'fallback'` | Network fallback (General, off by default): the network dropped, keep a link up for the session until released. Any `why` is a reason to host, so an older phone hosts it too |
 | `net.lan` (phone to computer) | none | The phone's own Wi-Fi is back while it hosts a fallback link: the computer releases it and the session moves onto the network again. An older phone never sends it: the link stays until the session ends or Back to Bluetooth |
 | `deck.state` (ask) | `obs: true` | An OBS tile's editor wants OBS Studio's scenes and sources; the answer's `state.obs` is `{on, record, paused, stream, vcam, scene, scenes, inputs}` or `{on: false, why}`. Sent without the ask only when a tile uses OBS. A computer without OBS tiles ignores it |
+| `deck.offer` (again) | `off: true` | The Deck was turned off on the computer's Deck page: the phone hides its Deck. An older phone keeps its page until it reconnects, and its tiles answer that the Deck is off |
 | `deck.layout` | `can`, `caps` | Which Deck actions this computer can run, so the phone's tile editor offers only those |
 
 ## Per-device pages

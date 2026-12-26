@@ -91,6 +91,7 @@ const { BleHost, BleLook } = require('../../shared/blepipe.js');
 const { wifiQuiet } = require('../../shared/blepolicy.js');
 const { NetLink } = require('../../shared/netlink.js');
 const { aboutInfo } = require('../../shared/about.js');
+const UniversalControl = require('../../shared/universalcontrol.js');
 const { PeerLogs } = require('../../shared/peerlogs.js');
 const { MeshShadow } = require('../../shared/mesh-shadow.js');
 const { startDebug } = require('../../shared/debug-start.js');
@@ -145,6 +146,7 @@ const state = {
   pairing: null,
   paired: [],
   permissions: { screen: 'unknown', accessibility: false, inputMonitoring: null },
+  universalControl: null, // macOS's own pointer sharing (shared/universalcontrol.js): true: allowed, false: off, null: can't tell
   helper: { running: false },
   sharing: null,
   streamInput: true,
@@ -546,6 +548,16 @@ function displayMode() {
   return t.primary && !settings.virtual.enabled ? 'mirror' : 'custom';
 }
 
+// Read as the window comes to the front (back from System Settings), only while another Mac is connected.
+function refreshUniversalControl() {
+  if (!hub || !hub.sessions.list().some((s) => s.connected && s.peerOs === P.OS.MAC)) return;
+  UniversalControl.read((on) => {
+    if (state.universalControl === on) return;
+    state.universalControl = on;
+    pushState();
+  });
+}
+
 function refreshPermissions() {
   state.permissions.screen = systemPreferences.getMediaAccessStatus('screen');
   state.permissions.accessibility = systemPreferences.isTrustedAccessibilityClient(false);
@@ -643,6 +655,7 @@ function createWindow() {
   w.on('show', dockIcon);
   w.on('hide', dockIcon);
   w.on('focus', refreshPermissions);
+  w.on('focus', refreshUniversalControl);
   w.on('closed', () => {
     if (win === w) win = null;
     dockIcon();
@@ -865,6 +878,7 @@ app.whenReady().then(() => {
     const x = hub.sessions.get(pid);
     if (x) console.log(`[peer] session with ${x.displayName()} (${x.peerOs}, ${x.role === 'host' ? 'we are its guest' : 'it is our guest'})`);
     if (previewShots && pid === previewPid) previewShots.cancel('session'); // a new session: its old stills go
+    refreshUniversalControl();
     pushState();
   });
   // Whether this Mac takes input from its stream: to every device (each may watch it), not only the selected one.
@@ -1560,6 +1574,7 @@ app.whenReady().then(() => {
   if (startHidden) startHidden = false;
   else if (!win) createWindow();
   refreshPermissions();
+  refreshUniversalControl();
   if (process.env.MACSHARE_DEV_TEST) require('../dev/m2m')({ role: process.env.MACSHARE_DEV_TEST, svc, actions, link: links, pairing, peer });
   readDefaultIf();
   setInterval(() => {
@@ -1789,6 +1804,7 @@ function loadHub() {
     shareSheet: (paths) => new (require('electron').ShareMenu)({ filePaths: paths }).popup(win && !win.isDestroyed() ? { browserWindow: win } : {}), // Photos › Share
     choose: () => dialog.showOpenDialog(win && !win.isDestroyed() ? win : undefined, { properties: ['openFile', 'openDirectory', 'multiSelections'] })
       .then((r) => (r.canceled ? [] : r.filePaths)),
+    callSound: { adb: svc && svc.phone.bridge.adb, serial: () => { const b = svc && svc.phone.bridge; const c = b && b.server && b.server.current; return (b && b.state === 'ready' && c && hubLink.current && c.deviceId === hubLink.current.deviceId && b.serial) || null; }, askMic: () => (systemPreferences.getMediaAccessStatus('microphone') === 'granted' ? Promise.resolve(true) : systemPreferences.askForMediaAccess('microphone')) }, // a call's sound over the connection (shared/callsound.js)
     tether: { adb: svc && svc.phone.bridge.adb, cableSerial: (id) => svc && svc.wired && svc.wired.cableSerial(id) }, // Internet over USB (shared/tether.js)
     phoneNet: { sysProxy: null, stateFile: path.join(app.getPath('userData'), 'phonenet-proxy.json') }, // the phone's internet here (shared/phonenet.js, #361)
     // Photo backup (Photos › settings, off): loaded only while it's on (shared/photo-backup.js).

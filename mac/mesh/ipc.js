@@ -19,6 +19,7 @@ const SETTINGS_URLS = {
   bluetooth: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth',
   location: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices',
   extensions: 'x-apple.systempreferences:com.apple.ExtensionsPreferences?Sharing',
+  displays: 'x-apple.systempreferences:com.apple.Displays-Settings.extension',
 };
 const TABS = ['phone', 'overview', 'connection', 'mirror', 'papps', 'calls', 'messages', 'media', 'pfiles', 'share', 'receive', 'cursor', 'keyboard', 'activity', 'clipboard', 'notifications', 'files', 'mount', 'terminal', 'audio', 'camera', 'remote', 'deck', 'rezume', 'apps', 'multi', 'debug', 'web', 'airplay', 'iossign', 'general', 'about'];
 
@@ -701,6 +702,9 @@ function setupIpc(ctx) {
       require('../../shared/iossign-host.js').pickIpa(ctx.iosSign, dialog);
     },
     // The Deck page (shared/ui-deck.js): the layout, and Try (runs a button here).
+    deckOn(v) { // the page's switch
+      if (ctx.deck) ctx.deck.turn(v === true);
+    },
     deckSave(layout) {
       if (ctx.deck && layout && typeof layout === 'object') ctx.deck.save(layout);
     },
@@ -875,15 +879,6 @@ function setupIpc(ctx) {
     deviceDo(c) {
       if (c && typeof c === 'object' && ctx.devctl && ctx.devctl()) ctx.devctl().do(c);
     },
-    // General › Overview: what Overview shows.
-    setOverview(o) {
-      if (!o || typeof o !== 'object') return;
-      const cur = settings.ui.overview || {};
-      for (const k of ['media', 'qs', 'notifs', 'apps', 'clipboard', 'files']) if (typeof o[k] === 'boolean') cur[k] = o[k];
-      settings.ui.overview = cur;
-      store.saveSettings(settings);
-      ctx.pushState();
-    },
     // Messages: WhatsApp, Telegram and Instagram there too.
     setChats(on) {
       settings.ui.chats = on === true;
@@ -915,6 +910,7 @@ function setupIpc(ctx) {
       if (typeof o.theme === 'string') settings.ui.theme = Look.theme(o.theme);
       if (typeof o.accent === 'string') settings.ui.accent = Look.accent(o.accent);
       if (typeof o.themeAccent === 'string') settings.ui.themeAccent = Look.themeAccent(o.themeAccent);
+      if (typeof o.backdrop === 'string') settings.ui.backdrop = Look.backdrop(o.backdrop);
       store.saveSettings(settings);
       if (ctx.onLook) ctx.onLook();
       ctx.pushState();
@@ -1047,6 +1043,12 @@ function setupIpc(ctx) {
   ipcMain.handle('soundSpeakers', (_e, list) => { if (Array.isArray(list) && list.length <= 32) { const last = ctx.speakersLast && ctx.speakersLast(); if (last) last.set(list); else if (ctx.audio && ctx.audio.setSpeakers) ctx.audio.setSpeakers(list); } }); // this Mac's speakers, from the settings window
   ipcMain.handle('soundOwn', (_e, v) => { const o = ctx.ownSound; if (!o) return; if (Array.isArray(v) && v.length <= 8) o.set(v); else if (v && typeof v === 'object' && typeof v.mode === 'string') o.mode(v.mode); else if (v && typeof v === 'object' && typeof v.def === 'string') o.setDefault(v.def); }); // This Mac: System default or Choose devices (shared/own-sound.js)
   ipcMain.handle('soundVolume', (_e, level) => require('../../shared/sound-local.js').volume('darwin', ctx.helper, level).catch(() => ({ volume: null })));
+  // What plays on this Mac, asked only while the media card shows it (shared/ownmedia.js).
+  let ownMedia = null;
+  ipcMain.handle('pcMedia', (_e, m) => (ownMedia = ownMedia || require('../../shared/ownmedia.js').ownMedia({ key: (code) => {
+    const T = require('../../shared/protocol.js').T;
+    for (const t of [T.K_KEY_DOWN, T.K_KEY_UP]) ctx.helper.send('inject', { ev: { t, code } });
+  } }))(m && typeof m === 'object' ? m : null));
   ipcMain.handle('deckState', (_e, obs) => (ctx.deck ? ctx.deck.state(obs === true, obs === 'mix').catch(() => ({})) : {})); // its sound, Bluetooth and display pickers (OBS's: obs)
   // OBS Studio's port and password (#394): Multi-device had no way to set them, so Connect did nothing.
   ipcMain.handle('deckObs', () => (ctx.deck ? ctx.deck.obsConfig() : null));
