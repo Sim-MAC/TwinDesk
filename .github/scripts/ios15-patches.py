@@ -370,6 +370,36 @@ edit(
         else { content.listStyle(.sidebar).modifier(CompatibleListBackground()).background(Backdrop()) }""",
 )
 
+# --- ActivityView: ShareLink is iOS 16, activity sheet is not -------
+edit(
+    "ios/TwinDesk/UI/DropView.swift",
+    "// ShareLink is iOS 16; the activity sheet it wraps is not.\nprivate struct ShareSheet: UIViewControllerRepresentable {",
+    "// ShareLink is iOS 16; the activity sheet it wraps is not (shared with ActivityView).\nstruct ShareSheet: UIViewControllerRepresentable {",
+)
+edit(
+    "ios/TwinDesk/UI/ActivityView.swift",
+    '    @State private var picked: String? // iPad: the one shown beside the list',
+    '    @State private var picked: String? // iPad: the one shown beside the list\n    @State private var shareText: String? // ShareLink is iOS 16; the activity sheet below is the iOS 15 path',
+)
+edit(
+    "ios/TwinDesk/UI/ActivityView.swift",
+    '                ShareLink(item: body) { Text(tr("Share")).frame(maxWidth: .infinity) }.secondaryButton()',
+    '                Button { shareText = body } label: { Text(tr("Share")).frame(maxWidth: .infinity) }.secondaryButton()',
+)
+edit(
+    "ios/TwinDesk/UI/ActivityView.swift",
+    """        .controlSize(.large)
+        .glassCard(28)""",
+    """        .controlSize(.large)
+        .glassCard(28)
+        .sheet(item: Binding(get: { shareText.map { ShareText(text: $0) } }, set: { shareText = $0?.text })) { ShareSheet(items: [$0.text]) }""",
+)
+edit(
+    "ios/TwinDesk/UI/ActivityView.swift",
+    "    private struct Day: Identifiable { let id: String; let title: String; var items: [Act] }",
+    "    private struct Day: Identifiable { let id: String; let title: String; var items: [Act] }\n    private struct ShareText: Identifiable { let text: String; var id: String { text } }",
+)
+
 if changed:
     subprocess.check_call(["git", "add", "--"] + changed)
     print("ios15-patches: applied to " + ", ".join(changed))

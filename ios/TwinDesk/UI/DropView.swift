@@ -306,8 +306,8 @@ private struct DropSettings: View {
 }
 
 
-// ShareLink is iOS 16; the activity sheet it wraps is not.
-private struct ShareSheet: UIViewControllerRepresentable {
+// ShareLink is iOS 16; the activity sheet it wraps is not (shared with ActivityView).
+struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: items, applicationActivities: nil)

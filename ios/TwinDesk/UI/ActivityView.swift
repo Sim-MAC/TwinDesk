@@ -11,6 +11,7 @@ struct ActivityView: View {
     @Environment(\.horizontalSizeClass) private var width
     @State private var kind = "all"
     @State private var picked: String? // iPad: the one shown beside the list
+    @State private var shareText: String? // ShareLink is iOS 16; the activity sheet below is the iOS 15 path
     @AppStorage("activity.on") private var on = true // its own switch: off, nothing is read or listed
 
     private struct Act: Identifiable {
@@ -32,6 +33,7 @@ struct ActivityView: View {
     }
 
     private struct Day: Identifiable { let id: String; let title: String; var items: [Act] }
+    private struct ShareText: Identifiable { let text: String; var id: String { text } }
 
     var body: some View {
         let _ = core.tick
@@ -142,12 +144,13 @@ struct ActivityView: View {
             Text(Date(timeIntervalSince1970: e.at).formatted(date: .abbreviated, time: .shortened)).font(.footnote).foregroundStyle(.secondary).padding(.bottom, 8)
             Button { core.clip.write(body) } label: { Label(tr("Copy"), systemImage: "doc.on.doc").frame(maxWidth: .infinity) }.primaryButton()
             HStack(spacing: 8) {
-                ShareLink(item: body) { Text(tr("Share")).frame(maxWidth: .infinity) }.secondaryButton()
+                Button { shareText = body } label: { Text(tr("Share")).frame(maxWidth: .infinity) }.secondaryButton()
                 if let u = e.link { SwiftUI.Link(destination: u) { Text(tr("Open")).frame(maxWidth: .infinity) }.secondaryButton() }
             }
         }
         .controlSize(.large)
         .glassCard(28)
+        .sheet(item: Binding(get: { shareText.map { ShareText(text: $0) } }, set: { shareText = $0?.text })) { ShareSheet(items: [$0.text]) }
     }
 
     // Files received: what's in Received, by when it arrived (read when the page shows, at most 100).
