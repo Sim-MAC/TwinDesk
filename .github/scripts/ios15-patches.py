@@ -18,6 +18,8 @@ changed = []
 def edit(path, old, new, count=1):
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
+    if new in text:
+        return
     if old not in text:
         # The conflict-end marker carries the merged tag name, which
         # changes every sync; match it as a wildcard line.
@@ -30,8 +32,6 @@ def edit(path, old, new, count=1):
             if path not in changed:
                 changed.append(path)
             return
-        if new in text:
-            return
         sys.exit(f"ios15-patches: pattern not found in {path}:\n{old[:200]}")
     text = text.replace(old, new, count) if count else text.replace(old, new)
     with open(path, "w", encoding="utf-8") as fh:
@@ -43,6 +43,57 @@ def edit(path, old, new, count=1):
 def replace_all(path, old, new):
     edit(path, old, new, count=0)
 
+def resolve_conflict(path, expect, replacement):
+    """Replace the first merge-conflict block in path with replacement.
+
+    Used for the v3.5.1 content conflicts, resolved by hand keeping the
+    iOS 15 fallbacks. `expect` substrings must all appear inside the
+    conflict block, so a future upstream change to the same code stops
+    the sync for a human instead of applying a stale resolution. When
+    there is no conflict block (already merged), this is a no-op if the
+    replacement is present.
+    """
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    match = re.search(r"^<<<<<<< [^\n]*\n.*?^>>>>>>> [^\n]*\n", text, re.S | re.M)
+    if not match:
+        if replacement in text:
+            return
+        sys.exit(f"ios15-patches: no conflict block and resolution absent in {path}")
+    block = match.group(0)
+    missing = [e for e in expect if e not in block]
+    if missing:
+        sys.exit(f"ios15-patches: conflict in {path} changed shape, missing {missing}")
+    text = text[: match.start()] + replacement + text[match.end():]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    if path not in changed:
+        changed.append(path)
+
+
+def remove_line(path, line):
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    if line not in text:
+        return
+    text = text.replace(line, "", 1)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    if path not in changed:
+        changed.append(path)
+
+
+
+
+# --- v3.5.1 content-conflict resolutions (iOS 15 fallbacks kept) ----
+resolve_conflict('ios/TwinDesk/UI/FilesView.swift', ['PhotosPicker(selection:'], '                            Button { picking = true } label: { ActionCard(symbol: "folder.fill.badge.plus", color: Page.files.color, title: tr("Files"), sign: "plus") }\n                                .buttonStyle(PressScale()).hoverLift().keyboardShortcut("o", modifiers: .command)\n                            // PhotosPicker is iOS 16; the PHPicker sheet below is the iOS 15 path.\n                            Button { pickingPhotos = true } label: {\n                                ActionCard(symbol: "photo.on.rectangle", color: Page.photos.color, title: tr("Photos"), sign: "plus")\n')
+resolve_conflict('ios/TwinDesk/UI/Glass.swift', ['branded', 'PageNavigationBar'], '        .navigationTitle(title)\n    }\n}\n\n// A small compatibility wrapper for modal editors that need a navigation bar but no typed path.\nstruct NavigationHost<Content: View>: View {\n    let content: Content\n    init(@ViewBuilder content: () -> Content) { self.content = content() }\n\n    @ViewBuilder\n    var body: some View {\n        if #available(iOS 16.0, *) {\n            NavigationStack { content }\n        } else {\n            NavigationView { content }\n                .navigationViewStyle(StackNavigationViewStyle())\n        }\n')
+resolve_conflict('ios/TwinDesk/UI/Home.swift', ['DeckRow(spans: spans(row))', 'deckCardWidth'], '                if #available(iOS 16.0, *) {\n                    DeckRow(spans: spans(row)) {\n                        ForEach(row, id: \\.id) { s in cardFrame(s, index: visible.firstIndex(of: s) ?? 0) }\n                    }\n                } else {\n                    HStack(alignment: .top, spacing: 12) {\n                        ForEach(Array(row.enumerated()), id: \\.element.id) { i, s in\n                            cardFrame(s, index: visible.firstIndex(of: s) ?? 0)\n                                .frame(width: deckCardWidth(spans(row)[i]))\n                        }\n                    }\n')
+resolve_conflict('ios/TwinDesk/UI/HomeView.swift', ['sendPhotos', 'struct ControlsCard'], '}\n\n// The computer\'s own controls (shared/devctl.js there): on the page itself, no card around them. In lines that fill the\n// width: all beside each other where each has room for its words, else two by two (an iPhone, an iPad\'s narrow page).\nstruct ControlsCard: View {\n    @EnvironmentObject var core: Core\n    @Environment(\\.homeCompact) private var compact\n    @Environment(\\.horizontalSizeClass) private var size\n    private struct Item: Identifiable { let id: String; let symbol: String; let title: String; let state: String; var on = false; let go: () -> Void }\n\n    var body: some View {\n        let _ = core.tick\n        let list = items\n        VStack(alignment: .leading, spacing: 12) {\n            if size == .regular && !compact && list.count > 2 {\n                CompatibleViewThatFits(first: {\n                    lines(list, across: list.count)\n                }, second: {\n                    lines(list, across: 2)\n                })\n            } else { lines(list, across: 2) }\n            if core.dev.can.contains(.volume) {\n                LevelBar(symbol: "speaker.wave.2.fill", label: tr("Volume"), value: core.dev.volume ?? 0.5) { core.dev.setVolume($0) }\n            }\n        }\n    }\n\n    // Each asks for 160 points, whatever its words: that is what decides if they fit beside each other.\n    private func lines(_ list: [Item], across: Int) -> some View {\n        VStack(alignment: .leading, spacing: 12) {\n            ForEach(Array(stride(from: 0, to: list.count, by: across)), id: \\.self) { i in\n                HStack(spacing: 12) {\n                    ForEach(Array(list[i..<min(i + across, list.count)])) { c in\n                        RoundControl(symbol: c.symbol, title: c.title, state: c.state, on: c.on, go: c.go)\n                            .frame(minWidth: across > 2 ? 160 : 0, idealWidth: 160, maxWidth: .infinity)\n                    }\n                }\n            }\n        }\n    }\n\n    private var items: [Item] {\n        let name = core.host?.name ?? tr("Computer")\n        let can = core.dev.can\n        let dnd = core.dev.dnd == true\n        var out: [Item] = []\n        if can.contains(.dnd) { out.append(Item(id: "dnd", symbol: dnd ? "moon.fill" : "moon", title: tr("Focus"), state: dnd ? tr("On") : tr("Off"), on: dnd) { core.dev.act("dnd", ["on": !dnd]) }) }\n        if can.contains(.lock) { out.append(Item(id: "lock", symbol: "lock.fill", title: tr("Lock"), state: name) { core.dev.act("lock") }) }\n        if can.contains(.sleep) { out.append(Item(id: "sleep", symbol: "moon.zzz.fill", title: tr("Sleep"), state: name) { core.dev.act("sleep") }) }\n        if can.contains(.ring) { out.append(Item(id: "ring", symbol: "bell.and.waves.left.and.right.fill", title: tr("Ring"), state: name) { core.dev.act("ring") }) }\n        return out\n    }\n}\n')
+resolve_conflict('ios/TwinDesk/UI/Pages.swift', ['inukaasith.com', 'mshimamura/TwinDesk'], '    private static let portfolio = URL(string: "https://inukaasith.com")!\n    private static let github = URL(string: "https://github.com/mshimamura/TwinDesk")!\n    private static let releases = URL(string: "https://github.com/mshimamura/TwinDesk/releases")!\n    private static let issues = URL(string: "https://github.com/mshimamura/TwinDesk/issues")!\n    private static let licence = URL(string: "https://github.com/mshimamura/TwinDesk/blob/main/LICENSE")!\n')
+resolve_conflict('ios/TwinDesk/UI/RootView.swift', ['LegacyPathLink(tab: .page(p)'], '        if #available(iOS 16.0, *) {\n            NavigationStack(path: ui.path(.page(p))) {\n                PageView(page: p)\n                    .navigationDestination(for: Page.self) { q in PageView(page: q) }\n            }\n        } else {\n            NavigationView {\n                PageView(page: p)\n                    .background { LegacyPathLink(tab: .page(p), depth: 0) }\n            }\n            .navigationViewStyle(StackNavigationViewStyle())\n')
+resolve_conflict('ios/TwinDesk/UI/RootView.swift', ['SidebarLook(pad: selection != nil)', 'CompatibleListBackground'], "        .modifier(SidebarLook(pad: selection != nil))\n        // iPhone's More: a large title. iPad: TwinDesk's own header (the mark, the name, the state), over the device's card.\n")
+remove_line("ios/TwinDesk/UI/RootView.swift", "            .environment(\\.branded, false)\n")
 
 # --- CompatibleViewThatFits (ViewThatFits is iOS 16) -------------------
 edit(
@@ -91,57 +142,32 @@ edit(
             let name = toPhone ? core.peer.peerName : core.link.host?.name ?? tr("the computer")""",
 )
 
-# --- HomeView: keep upstream's controlButtons, drop PhotosPicker ------
+# --- HomeView: ControlsCard/Hero ViewThatFits is iOS 16 ---------------
+# (upstream replaced the fork's controls card with ControlsCard and
+# dropped sendPhotos/PhotosPicker in the v3.5.1 merge resolution)
 edit(
     "ios/TwinDesk/UI/HomeView.swift",
-    """<<<<<<< HEAD
-=======
-    @ViewBuilder
-    private var controlButtons: some View {
-        if core.dev.can.contains(.lock) { Button { core.dev.act("lock") } label: { Label(tr("Lock"), systemImage: "lock.fill") }.secondaryButton() }
-        if core.dev.can.contains(.sleep) { Button { core.dev.act("sleep") } label: { Label(tr("Sleep"), systemImage: "moon.fill") }.secondaryButton() }
-        if core.dev.can.contains(.dnd) {
-            Button { core.dev.act("dnd", ["on": !(core.dev.dnd ?? false)]) } label: {
-                Label(tr("Focus"), systemImage: core.dev.dnd == true ? "moon.circle.fill" : "moon.circle")
-            }.secondaryButton()
-        }
-    }
-
-    private func sendPhotos(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
-        photos = []
-        Task {
-            for it in items {
-                if let f = try? await it.loadTransferable(type: PickedFile.self) { await MainActor.run { core.files.adopt(f.url) } }
-            }
-            await MainActor.run { core.files.flushShares() }
-        }
-    }
->>>>>>> refs/upstream/v3.4.1
-""",
-    """    @ViewBuilder
-    private var controlButtons: some View {
-        if core.dev.can.contains(.lock) { Button { core.dev.act("lock") } label: { Label(tr("Lock"), systemImage: "lock.fill") }.secondaryButton() }
-        if core.dev.can.contains(.sleep) { Button { core.dev.act("sleep") } label: { Label(tr("Sleep"), systemImage: "moon.fill") }.secondaryButton() }
-        if core.dev.can.contains(.dnd) {
-            Button { core.dev.act("dnd", ["on": !(core.dev.dnd ?? false)]) } label: {
-                Label(tr("Focus"), systemImage: core.dev.dnd == true ? "moon.circle.fill" : "moon.circle")
-            }.secondaryButton()
-        }
-    }
-""",
+    """                ViewThatFits(in: .horizontal) {
+                    lines(list, across: list.count)
+                    lines(list, across: 2)
+                }""",
+    """                CompatibleViewThatFits(first: {
+                    lines(list, across: list.count)
+                }, second: {
+                    lines(list, across: 2)
+                })""",
 )
 edit(
     "ios/TwinDesk/UI/HomeView.swift",
-    """            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { controlButtons }.lineLimit(1)
-                ButtonRow { controlButtons }.labelStyle(.iconOnly)
-            }""",
-    """            CompatibleViewThatFits(first: {
-                HStack(spacing: 10) { controlButtons }.lineLimit(1)
-            }, second: {
-                ButtonRow { controlButtons }.labelStyle(.iconOnly)
-            })""",
+    """                ViewThatFits(in: .horizontal) {
+                    card(h, phone: phone, up: up, name: name, beside: true)
+                    card(h, phone: phone, up: up, name: name, beside: false)
+                }""",
+    """                CompatibleViewThatFits(first: {
+                    card(h, phone: phone, up: up, name: name, beside: true)
+                }, second: {
+                    card(h, phone: phone, up: up, name: name, beside: false)
+                })""",
 )
 
 # --- Home: DeckRow/Layout, ViewThatFits, NavigationStack, detents -----
@@ -153,20 +179,20 @@ edit(
 edit(
     "ios/TwinDesk/UI/Home.swift",
     """            ForEach(Array(rows.enumerated()), id: \\.offset) { _, row in
-                DeckRow(spans: row.map(shownSpan)) {
+                DeckRow(spans: spans(row)) {
                     ForEach(row, id: \\.id) { s in cardFrame(s, index: visible.firstIndex(of: s) ?? 0) }
                 }
             }""",
     """            ForEach(Array(rows.enumerated()), id: \\.offset) { _, row in
                 if #available(iOS 16.0, *) {
-                    DeckRow(spans: row.map(shownSpan)) {
+                    DeckRow(spans: spans(row)) {
                         ForEach(row, id: \\.id) { s in cardFrame(s, index: visible.firstIndex(of: s) ?? 0) }
                     }
                 } else {
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach(row, id: \\.id) { s in
+                        ForEach(Array(row.enumerated()), id: \\.element.id) { i, s in
                             cardFrame(s, index: visible.firstIndex(of: s) ?? 0)
-                                .frame(width: deckCardWidth(shownSpan(s)))
+                                .frame(width: deckCardWidth(spans(row)[i]))
                         }
                     }
                 }
@@ -320,6 +346,28 @@ edit(
                     drafts[kind] = d
                 } }
 """,
+)
+
+# --- FilesView: PhotosPicker is iOS 16, PHPicker sheet is not --------
+edit(
+    "ios/TwinDesk/UI/FilesView.swift",
+    """                            PhotosPicker(selection: $photos, maxSelectionCount: 50, matching: .any(of: [.images, .videos])) {
+                                ActionCard(symbol: "photo.on.rectangle", color: Page.photos.color, title: tr("Photos"), sign: "plus")""",
+    """                            // PhotosPicker is iOS 16; the PHPicker sheet below is the iOS 15 path.
+                            Button { pickingPhotos = true } label: {
+                                ActionCard(symbol: "photo.on.rectangle", color: Page.photos.color, title: tr("Photos"), sign: "plus")""",
+)
+
+# --- RootView: SidebarLook scrollContentBackground is iOS 16 ---------
+edit(
+    "ios/TwinDesk/UI/RootView.swift",
+    """        if !pad { content.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(Backdrop()) }
+        else if #available(iOS 26.0, *) { content.listStyle(.sidebar).scrollContentBackground(.hidden) }
+        else { content.listStyle(.sidebar).scrollContentBackground(.hidden).background(Backdrop()) }""",
+    """        // scrollContentBackground is iOS 16; CompatibleListBackground covers iOS 15.
+        if !pad { content.listStyle(.insetGrouped).modifier(CompatibleListBackground()).background(Backdrop()) }
+        else if #available(iOS 26.0, *) { content.listStyle(.sidebar).modifier(CompatibleListBackground()) }
+        else { content.listStyle(.sidebar).modifier(CompatibleListBackground()).background(Backdrop()) }""",
 )
 
 if changed:
