@@ -400,6 +400,58 @@ edit(
     "    private struct Day: Identifiable { let id: String; let title: String; var items: [Act] }\n    private struct ShareText: Identifiable { let text: String; var id: String { text } }",
 )
 
+# --- Pages: ToolbarContentBuilder buildIf is iOS 16 ------------------
+edit(
+    "ios/TwinDesk/UI/Pages.swift",
+    """        .toolbar {
+            if !settings {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { withAnimation(.easeInOut(duration: 0.2)) { settings = true } } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Settings"))
+                }
+            }
+        }""",
+    """        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                // ToolbarContentBuilder's buildIf is iOS 16; the condition goes inside the item.
+                if !settings {
+                    Button { withAnimation(.easeInOut(duration: 0.2)) { settings = true } } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Settings"))
+                }
+            }
+        }""",
+)
+
+# --- PeerViews: ToolbarContentBuilder buildIf is iOS 16 --------------
+edit(
+    "ios/TwinDesk/UI/PeerViews.swift",
+    """        .toolbar {
+            if !picked.isEmpty {
+                Button(tr("Save {count}", ["count": picked.count])) {
+                    core.peer.ask("media.save", ["ids": Array(picked)]) { _ in }
+                    picked.removeAll()
+                }
+            }
+        }""",
+    """        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                // ToolbarContentBuilder's buildIf is iOS 16; the condition goes inside the item.
+                if !picked.isEmpty {
+                    Button(tr("Save {count}", ["count": picked.count])) {
+                        core.peer.ask("media.save", ["ids": Array(picked)]) { _ in }
+                        picked.removeAll()
+                    }
+                }
+            }
+        }""",
+)
+
+# --- RootView: View.fontWeight is iOS 16, Text.fontWeight is not -----
+edit(
+    "ios/TwinDesk/UI/RootView.swift",
+    "            Text(p.title).foregroundStyle(TDColor.text).fontWeight(selection?.wrappedValue == p ? .semibold : .regular)",
+    """            // fontWeight on Text is iOS 13; on a general View it is iOS 16, so it goes before foregroundStyle.
+            Text(p.title).fontWeight(selection?.wrappedValue == p ? .semibold : .regular).foregroundStyle(TDColor.text)""",
+)
+
 if changed:
     subprocess.check_call(["git", "add", "--"] + changed)
     print("ios15-patches: applied to " + ", ".join(changed))

@@ -345,8 +345,9 @@ struct RemoteView: View {
             }
         }
         .toolbar {
-            if !settings {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
+                // ToolbarContentBuilder's buildIf is iOS 16; the condition goes inside the item.
+                if !settings {
                     Button { withAnimation(.easeInOut(duration: 0.2)) { settings = true } } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Settings"))
                 }
             }

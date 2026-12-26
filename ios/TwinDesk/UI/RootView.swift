@@ -656,7 +656,8 @@ struct Sidebar: View {
     private func row(_ p: Page) -> some View {
         HStack(spacing: 12) {
             FeatureIcon(symbol: p.icon, color: p.color)
-            Text(p.title).foregroundStyle(TDColor.text).fontWeight(selection?.wrappedValue == p ? .semibold : .regular)
+            // fontWeight on Text is iOS 13; on a general View it is iOS 16, so it goes before foregroundStyle.
+            Text(p.title).fontWeight(selection?.wrappedValue == p ? .semibold : .regular).foregroundStyle(TDColor.text)
             if NewMark.isNew(p.rawValue) { NewPill() }
             Spacer()
             if inUse(p) { LiveDot().transition(.scale.combined(with: .opacity)) }

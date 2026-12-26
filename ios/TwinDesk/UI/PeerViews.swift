@@ -390,10 +390,13 @@ struct PeerPhotosView: View {
         .background(Backdrop())
         .navigationTitle(tr("Photos"))
         .toolbar {
-            if !picked.isEmpty {
-                Button(tr("Save {count}", ["count": picked.count])) {
-                    core.peer.ask("media.save", ["ids": Array(picked)]) { _ in }
-                    picked.removeAll()
+            ToolbarItem(placement: .navigationBarTrailing) {
+                // ToolbarContentBuilder's buildIf is iOS 16; the condition goes inside the item.
+                if !picked.isEmpty {
+                    Button(tr("Save {count}", ["count": picked.count])) {
+                        core.peer.ask("media.save", ["ids": Array(picked)]) { _ in }
+                        picked.removeAll()
+                    }
                 }
             }
         }
